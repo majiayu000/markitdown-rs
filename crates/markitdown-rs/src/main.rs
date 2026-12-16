@@ -54,17 +54,33 @@ fn parse_args() -> Result<Args, String> {
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
-        let (flag, inline) = match a.split_once('=') {
-            Some((f, v)) if f.starts_with("--") => (f.to_string(), Some(v.to_string())),
-            _ => (a.clone(), None),
+        if a == "--" {
+            // Everything after the option terminator is a literal operand.
+            for filename in it {
+                if args.filename.is_some() {
+                    return Err(format!("unrecognized arguments: {filename}"));
+                }
+                args.filename = Some(filename);
+            }
+            break;
+        }
+        let (flag, inline) = if a.starts_with("--") {
+            a.split_once('=')
+                .map_or((a.as_str(), None), |(f, v)| (f, Some(v)))
+        } else if matches!(a.as_bytes(), [b'-', b'o' | b'x' | b'm' | b'c', _, ..]) {
+            // argparse accepts both -xcsv and -x=csv for value-taking flags.
+            let (flag, value) = a.split_at(2);
+            (flag, Some(value.strip_prefix('=').unwrap_or(value)))
+        } else {
+            (a.as_str(), None)
         };
         let mut value = |name: &str| {
             inline
-                .clone()
+                .map(str::to_owned)
                 .or_else(|| it.next())
-                .ok_or(format!("argument {name}: expected one argument"))
+                .ok_or_else(|| format!("argument {name}: expected one argument"))
         };
-        match flag.as_str() {
+        match flag {
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);

@@ -54,15 +54,34 @@ enum ContentKind {
 }
 
 fn parse(data: &[u8]) -> Result<Element, Error> {
-    // expat decodes by the XML declaration; UTF-8 otherwise
+    // Expat detects a UTF-16 BOM or the byte order of the opening XML
+    // markup before it looks for the encoding in the declaration.
+    let utf16 = match data {
+        [0xff, 0xfe, 0, 0, ..] => None, // UTF-32LE, not a UTF-16 BOM
+        [0xff, 0xfe, rest @ ..] => Some((rest, "utf-16le")),
+        [0xfe, 0xff, rest @ ..] => Some((rest, "utf-16be")),
+        [b'<' | b' ' | b'\t' | b'\r' | b'\n', 0, _, 0, ..] => Some((data, "utf-16le")),
+        [0, b'<' | b' ' | b'\t' | b'\r' | b'\n', 0, _, ..] => Some((data, "utf-16be")),
+        _ => None,
+    };
     let decoded;
-    let bytes = match declared_xml_encoding(data) {
-        Some(enc) if !matches!(enc.as_str(), "utf-8" | "utf8") => {
-            decoded = text::decode(data, &enc)
-                .ok_or_else(|| Error::Xml(format!("cannot decode feed as {enc}")))?;
-            decoded.as_bytes()
+    let bytes = if let Some((body, enc)) = utf16 {
+        decoded = text::decode(body, enc)
+            .ok_or_else(|| Error::Xml(format!("cannot decode feed as {enc}")))?;
+        if declared_xml_encoding(decoded.as_bytes())
+            .is_some_and(|decl| decl != "utf-16" && decl != enc)
+        {
+            return Err(Error::Xml("encoding does not match UTF-16 feed".into()));
         }
-        _ => data,
+        decoded.as_bytes()
+    } else if let Some(enc) = declared_xml_encoding(data)
+        && !matches!(enc.as_str(), "utf-8" | "utf8")
+    {
+        decoded = text::decode(data, &enc)
+            .ok_or_else(|| Error::Xml(format!("cannot decode feed as {enc}")))?;
+        decoded.as_bytes()
+    } else {
+        data
     };
     let opts = ParseOptions {
         namespaces: &[],

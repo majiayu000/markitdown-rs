@@ -202,13 +202,23 @@ fn series_values(val: Option<&Element>) -> Result<Vec<String>, ChartError> {
     };
     let mut pts = Vec::new();
     descendants(val, "c:pt", &mut pts);
+    // Read each point index at most once. Keep the first match for a
+    // later row when the cache is sparse or stored out of category order.
+    let mut points = pts.into_iter();
+    let mut pending = HashMap::new();
     let mut out = Vec::new();
     for i in 0..count {
-        let mut found = None;
-        for pt in &pts {
-            if parse_int(pt.attr("idx"))? == i {
-                found = Some(*pt);
-                break;
+        let mut found = pending.remove(&i);
+        if found.is_none() {
+            for pt in points.by_ref() {
+                let idx = parse_int(pt.attr("idx"))?;
+                if idx == i {
+                    found = Some(pt);
+                    break;
+                }
+                if idx > i && idx < count {
+                    pending.entry(idx).or_insert(pt);
+                }
             }
         }
         out.push(match found {
@@ -228,6 +238,25 @@ fn series_values(val: Option<&Element>) -> Result<Vec<String>, ChartError> {
 #[cfg(test)]
 mod tests {
     use crate::pystr::float_repr as py_float;
+
+    #[test]
+    fn series_values_keep_sparse_points_in_category_order() {
+        let xml = br#"<c:numCache xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
+            <c:ptCount val="6"/>
+            <c:pt idx="3"><c:v>42</c:v></c:pt>
+            <c:pt idx="1"><c:v>2.5</c:v></c:pt>
+            <c:pt idx="4"><c:v>0</c:v></c:pt>
+        </c:numCache>"#;
+        let opts = crate::xml::ParseOptions {
+            namespaces: crate::pptx::NAMESPACES,
+            cdata_as_text: true,
+            normalize_after_unescape: false,
+            raw_names: false,
+        };
+        let cache = crate::xml::parse(xml, &opts).unwrap();
+        let values = super::series_values(Some(&cache)).ok().unwrap();
+        assert_eq!(values, ["None", "2.5", "None", "42.0", "0.0", "None"]);
+    }
 
     #[test]
     fn float_repr_matches_python() {

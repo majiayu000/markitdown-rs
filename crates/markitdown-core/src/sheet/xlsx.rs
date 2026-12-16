@@ -6,6 +6,10 @@ use crate::xml::{self, Element, Node, ParseOptions};
 use crate::zip::Archive;
 use crate::{Error, StreamInfo, pystr};
 
+/// The largest worksheet Excel 2007+ allows.
+const MAX_ROWS: usize = 1_048_576;
+const MAX_COLS: usize = 16_384;
+
 const NAMESPACES: &[(&str, &str)] = &[
     (
         "s",
@@ -339,12 +343,10 @@ fn column_of(r: &str) -> Option<usize> {
     if letters.is_empty() {
         return None;
     }
-    Some(
-        letters
-            .to_ascii_uppercase()
-            .bytes()
-            .fold(0, |acc, b| acc * 26 + (b - b'A' + 1) as usize),
-    )
+    Some(letters.to_ascii_uppercase().bytes().fold(0usize, |acc, b| {
+        acc.saturating_mul(26)
+            .saturating_add((b - b'A' + 1) as usize)
+    }))
 }
 
 fn row_of(r: &str) -> Option<usize> {
@@ -604,6 +606,17 @@ fn cell_value(
     })
 }
 
+fn out_of_range(row: usize, column: usize) -> Error {
+    Error::Conversion(format!(
+        "cell position out of range (row {row}, column {column}): the workbook is damaged"
+    ))
+}
+
+/// Count `n` grid cells against the conversion's memory budget.
+fn charge_cells(n: usize) -> Result<(), Error> {
+    crate::zip::charge((n as u64).saturating_mul(std::mem::size_of::<Cell>() as u64))
+}
+
 /// openpyxl read-only rows, then pandas' `get_sheet_data` trimming.
 fn sheet_rows(
     ws: &Element,
@@ -623,6 +636,9 @@ fn sheet_rows(
             .and_then(|r| pystr::strip(r).parse::<f64>().ok())
             .map_or(row_counter + 1, |v| v as usize);
         let idx = row_counter;
+        if idx > MAX_ROWS {
+            return Err(out_of_range(idx, 0));
+        }
         while counter < idx {
             data.push(Vec::new());
             counter += 1;
@@ -639,6 +655,10 @@ fn sheet_rows(
             cells.push((col_counter, cell_value(c, shared, styles, date1904)?));
         }
         let width = cells.last().map_or(0, |(col, _)| *col);
+        if width > MAX_COLS {
+            return Err(out_of_range(idx, width));
+        }
+        charge_cells(width)?;
         let mut out = vec![Cell::Empty; width];
         for (col, v) in cells {
             if (1..=width).contains(&col) {
@@ -657,6 +677,7 @@ fn sheet_rows(
         data.pop();
     }
     let width = data.iter().map(Vec::len).max().unwrap_or(0);
+    charge_cells(data.iter().map(|row| width - row.len()).sum())?;
     for row in &mut data {
         row.resize(width, Cell::Empty);
     }

@@ -581,3 +581,75 @@ fn recovered_formula_below_and_right_of_existing_cells_is_not_lost() {
         "recovered B2 formula must appear in Markdown: {got}"
     );
 }
+
+fn xlsx_with_rows(rows: &str) -> Vec<u8> {
+    let ns = "http://schemas.openxmlformats.org/";
+    let parts = [
+        (
+            "[Content_Types].xml",
+            format!(
+                r#"<Types xmlns="{ns}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#
+            ),
+        ),
+        (
+            "_rels/.rels",
+            format!(
+                r#"<Relationships xmlns="{ns}package/2006/relationships"><Relationship Id="rId1" Type="{ns}officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+            ),
+        ),
+        (
+            "xl/workbook.xml",
+            format!(
+                r#"<workbook xmlns="{ns}spreadsheetml/2006/main" xmlns:r="{ns}officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>"#
+            ),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            format!(
+                r#"<Relationships xmlns="{ns}package/2006/relationships"><Relationship Id="rId1" Type="{ns}officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#
+            ),
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            format!(
+                r#"<worksheet xmlns="{ns}spreadsheetml/2006/main"><sheetData>{rows}</sheetData></worksheet>"#
+            ),
+        ),
+    ];
+    let entries: Vec<(&str, &[u8])> = parts.iter().map(|(n, d)| (*n, d.as_bytes())).collect();
+    zip_of(&entries)
+}
+
+#[test]
+fn xlsx_cell_positions_and_grid_size_are_bounded() {
+    let run = |rows: &str| {
+        convert(
+            &xlsx_with_rows(rows),
+            &StreamInfo::from_path("w.xlsx"),
+            &Default::default(),
+        )
+    };
+    assert!(
+        run(r#"<row r="1"><c r="A1"><v>1</v></c></row>"#)
+            .unwrap()
+            .contains('1')
+    );
+    // a row number far beyond Excel's 1,048,576 rows
+    let err = run(r#"<row r="99999999999"><c r="A99999999999"><v>1</v></c></row>"#).unwrap_err();
+    assert!(
+        err.to_string().contains("cell position out of range"),
+        "{err}"
+    );
+    // a column far beyond Excel's 16,384 columns
+    let err = run(r#"<row r="1"><c r="ZZZZZZZ1"><v>1</v></c></row>"#).unwrap_err();
+    assert!(
+        err.to_string().contains("cell position out of range"),
+        "{err}"
+    );
+    // in range, but padding to XFD1 x A1048576 is over the memory budget
+    let err = run(
+        r#"<row r="1"><c r="XFD1"><v>1</v></c></row><row r="1048576"><c r="A1048576"><v>1</v></c></row>"#,
+    )
+    .unwrap_err();
+    assert!(matches!(err, markitdown_core::Error::Limit(_)), "{err}");
+}

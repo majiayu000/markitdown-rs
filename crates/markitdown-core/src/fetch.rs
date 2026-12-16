@@ -175,7 +175,22 @@ fn parse_data_uri(uri: &str) -> Loaded {
 fn disposition_filename(header: &str) -> Option<String> {
     let mut fallback = None;
     let mut extended = None;
-    for param in header.split(';').skip(1) {
+    // A semicolon in a quoted filename is data, not a parameter boundary.
+    // Escaped quotes (and escaped backslashes) must not change that state.
+    let (mut quoted, mut escaped) = (false, false);
+    let params = header.split(|c| {
+        if escaped {
+            escaped = false;
+        } else if quoted && c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            quoted = !quoted;
+        } else {
+            return !quoted && c == ';';
+        }
+        false
+    });
+    for param in params.skip(1) {
         let Some((key, value)) = param.split_once('=') else {
             continue;
         };
@@ -537,6 +552,31 @@ mod tests {
             Some("€ rates.docx")
         );
         assert_eq!(disposition_filename("inline").as_deref(), None);
+    }
+
+    #[test]
+    fn semicolons_inside_quoted_parameters_are_not_delimiters() {
+        for (header, name) in [
+            (r#"attachment; filename="report; Q1.csv""#, "report; Q1.csv"),
+            (
+                r#"attachment; filename="report \"A; B\".csv"; size=14"#,
+                "report \"A; B\".csv",
+            ),
+            (
+                r#"attachment; note="report; filename=example"; filename=actual.csv"#,
+                "actual.csv",
+            ),
+            (
+                r#"attachment; filename="a; b.csv"; filename*=UTF-8''%E5%AD%A3%E5%BA%A6.csv"#,
+                "季度.csv",
+            ),
+        ] {
+            assert_eq!(
+                disposition_filename(header).as_deref(),
+                Some(name),
+                "{header}"
+            );
+        }
     }
 
     #[test]

@@ -62,7 +62,14 @@ pub fn decode_lossy(bytes: &[u8], encoding: &str) -> Option<String> {
 fn decode_with(bytes: &[u8], encoding: &str, lossy: bool) -> Option<String> {
     let label = normalize(encoding);
     match label.as_str() {
-        "utf-8" | "utf8" | "u8" | "utf" => {
+        "utf-8" | "utf8" | "u8" | "utf" | "utf-8-sig" => {
+            // Python's utf-8-sig removes one initial signature, not embedded
+            // or repeated U+FEFF characters. Plain utf-8 retains it.
+            let bytes = if label == "utf-8-sig" {
+                bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
+            } else {
+                bytes
+            };
             if lossy {
                 Some(String::from_utf8_lossy(bytes).into_owned())
             } else {

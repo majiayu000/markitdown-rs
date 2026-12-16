@@ -93,7 +93,15 @@ pub fn convert(dom: &Dom, root: usize, opts: &Options) -> String {
         );
         return dom.get_text(root, "\n", true);
     }
-    Converter { dom, opts }.process_tag(root, Ctx::default())
+    let mut ctx = Ctx::default();
+    // Bing renders each result as a subtree. Its list parent is outside the
+    // traversal, so seed the root item from its actual preceding siblings.
+    if dom.name(root) == Some("li") && dom.parent(root).is_some_and(|p| dom.name(p) == Some("ol")) {
+        ctx.preceding_items = std::iter::successors(dom.prev(root), |&id| dom.prev(id))
+            .filter(|&id| dom.name(id) == Some("li"))
+            .count();
+    }
+    Converter { dom, opts }.process_tag(root, ctx)
 }
 
 struct Converter<'a> {
@@ -618,6 +626,25 @@ mod tests {
             convert_string(html, false),
             "8. One\n10. Three\n    0. A\n    1. B\n11. Four"
         );
+    }
+
+    #[test]
+    fn individual_result_subtrees_keep_their_list_positions() {
+        use super::{Dom, Kind, Options, ROOT, convert};
+
+        let mut dom = Dom::new("[document]");
+        let list = dom.element(ROOT, "ol", vec![("start".into(), "4".into())]);
+        let first = dom.element(list, "li", vec![]);
+        dom.text(first, "First".into());
+        dom.push(list, Kind::Comment("not an item".into()));
+        dom.element(list, "li", vec![]);
+        let third = dom.element(list, "li", vec![]);
+        dom.text(third, "Third".into());
+        let opts = Options {
+            keep_data_uris: false,
+        };
+        assert_eq!(convert(&dom, first, &opts), "4. First\n");
+        assert_eq!(convert(&dom, third, &opts), "6. Third\n");
     }
 
     #[test]

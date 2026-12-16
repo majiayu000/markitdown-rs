@@ -15,6 +15,7 @@ struct Ctx {
     noformat: bool,
     pre: bool,
     li: bool,
+    preceding_items: usize,
 }
 
 fn is_heading(name: &str) -> bool {
@@ -126,11 +127,12 @@ impl Converter<'_> {
     fn process_tag(&self, id: usize, ctx: Ctx) -> String {
         let name = self.dom.name(id).unwrap_or_default();
         let remove_inside = remove_ws_inside(Some(name));
-        let child_ctx = Ctx {
+        let mut child_ctx = Ctx {
             inline: ctx.inline || is_heading(name) || name == "td" || name == "th",
             noformat: ctx.noformat || matches!(name, "pre" | "code" | "kbd" | "samp"),
             pre: ctx.pre || name == "pre",
             li: ctx.li || name == "li",
+            preceding_items: 0,
         };
         let mut parts: Vec<String> = Vec::new();
         for &c in self.dom.children(id) {
@@ -141,6 +143,11 @@ impl Converter<'_> {
                 Kind::Text(_) => self.process_text(c, child_ctx),
                 _ => self.process_tag(c, child_ctx),
             };
+            // Count direct list items once, even those rendering no text.
+            // Each nested list starts its own counter.
+            if name == "ol" && self.dom.name(c) == Some("li") {
+                child_ctx.preceding_items += 1;
+            }
             if !s.is_empty() {
                 parts.push(s);
             }
@@ -287,7 +294,7 @@ impl Converter<'_> {
                 _ => String::new(),
             },
             "ul" | "ol" => self.convert_list(id, &text, ctx),
-            "li" => self.convert_li(id, &text),
+            "li" => self.convert_li(id, &text, ctx.preceding_items),
             "p" => {
                 if ctx.inline {
                     format!(" {} ", pystr::strip_ascii_ws(&text))
@@ -428,7 +435,7 @@ impl Converter<'_> {
         format!("\n\n{text}{}", if before_paragraph { "\n" } else { "" })
     }
 
-    fn convert_li(&self, id: usize, text: &str) -> String {
+    fn convert_li(&self, id: usize, text: &str, before: usize) -> String {
         let text = pystr::strip(text);
         if text.is_empty() {
             return "\n".to_string();
@@ -442,16 +449,6 @@ impl Converter<'_> {
                 .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
                 .and_then(|s| s.parse::<i64>().ok())
                 .unwrap_or(1);
-            let pos = self
-                .dom
-                .children(p)
-                .iter()
-                .position(|&c| c == id)
-                .unwrap_or(0);
-            let before = self.dom.children(p)[..pos]
-                .iter()
-                .filter(|&&c| self.dom.is_element_named(c, &["li"]))
-                .count();
             format!("{}. ", start + before as i64)
         } else {
             let mut depth: isize = -1;
@@ -607,4 +604,28 @@ fn inline_markup(text: &str, open: &str, close: &str) -> String {
         return String::new();
     }
     format!("{prefix}{open}{text}{close}{suffix}")
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::html::convert_string;
+
+    #[test]
+    fn ordered_lists_count_empty_items_but_not_comments_or_nested_items() {
+        let html = r#"<ol start="8"><li>One</li><!-- ignored --><li></li>
+          <li>Three<ol start="0"><li>A</li><li>B</li></ol></li><li>Four</li></ol>"#;
+        assert_eq!(
+            convert_string(html, false),
+            "8. One\n10. Three\n    0. A\n    1. B\n11. Four"
+        );
+    }
+
+    #[test]
+    fn ordered_lists_reset_between_siblings() {
+        let html = "<ol><li>One<ul><li>X</li></ul></li><li>Two</li></ol><ol><li>New</li></ol>";
+        assert_eq!(
+            convert_string(html, false),
+            "1. One\n   * X\n2. Two\n\n1. New"
+        );
+    }
 }

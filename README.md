@@ -176,7 +176,7 @@ With Homebrew (macOS, Linux x86_64):
 brew install majiayu000/tap/markitdown-rs
 ```
 
-From [crates.io](https://crates.io/crates/markitdown-rs) (Rust 1.88+):
+From [crates.io](https://crates.io/crates/markitdown-rs) (Rust 1.89+):
 
 ```bash
 cargo install markitdown-rs

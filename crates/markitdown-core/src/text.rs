@@ -86,6 +86,23 @@ fn decode_with(bytes: &[u8], encoding: &str, lossy: bool) -> Option<String> {
         "latin-1" | "latin1" | "iso-8859-1" | "iso8859-1" | "l1" | "8859" | "cp819" => {
             Some(bytes.iter().map(|&b| b as char).collect())
         }
+        // WHATWG deliberately aliases Latin-5 to Windows-1254, while
+        // Python's ISO-8859-9 codec preserves all C1 control bytes.
+        "iso-8859-9" | "iso8859-9" | "iso8859-9:1989" | "latin5" | "latin-5" | "l5"
+        | "iso-ir-148" | "csisolatin5" | "iso-8859-9:1989" => Some(
+            bytes
+                .iter()
+                .map(|&b| match b {
+                    0xd0 => 'Ğ',
+                    0xdd => 'İ',
+                    0xde => 'Ş',
+                    0xf0 => 'ğ',
+                    0xfd => 'ı',
+                    0xfe => 'ş',
+                    _ => b as char,
+                })
+                .collect(),
+        ),
         "cp1252" | "windows-1252" => bytes
             .iter()
             .map(|&b| match b {

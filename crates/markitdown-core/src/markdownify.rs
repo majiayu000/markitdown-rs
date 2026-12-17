@@ -224,17 +224,18 @@ impl Converter<'_> {
                 if t.is_empty() {
                     return "\n".into();
                 }
-                let quoted: Vec<String> = t
-                    .split('\n')
-                    .map(|l| {
-                        if l.is_empty() {
-                            ">".to_string()
-                        } else {
-                            format!("> {l}")
-                        }
-                    })
-                    .collect();
-                format!("\n{}\n\n", quoted.join("\n"))
+                let mut quoted = String::with_capacity(t.len() + 5);
+                quoted.push('\n');
+                for line in t.split('\n') {
+                    quoted.push('>');
+                    if !line.is_empty() {
+                        quoted.push(' ');
+                        quoted.push_str(line);
+                    }
+                    quoted.push('\n');
+                }
+                quoted.push('\n');
+                quoted
             }
             "br" => {
                 if ctx.inline {

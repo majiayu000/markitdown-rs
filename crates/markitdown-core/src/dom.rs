@@ -276,7 +276,29 @@ impl Dom {
     }
 
     pub fn find(&self, id: usize, name: &str) -> Option<usize> {
-        self.find_all(id, &[name]).into_iter().next()
+        // Walk in document order without collecting matches or queuing siblings.
+        let mut node = *self.children(id).first()?;
+        loop {
+            if let Some(tag) = self.name(node) {
+                if tag == name {
+                    return Some(node);
+                }
+                if let Some(&first) = self.children(node).first() {
+                    node = first;
+                    continue;
+                }
+            }
+            // Climb to the next sibling, never leaving the requested subtree.
+            node = loop {
+                if let Some(next) = self.next(node) {
+                    break next;
+                }
+                node = self.parent(node)?;
+                if node == id {
+                    return None;
+                }
+            };
+        }
     }
 
     pub fn prev_element_sibling(&self, id: usize) -> Option<usize> {
@@ -339,5 +361,29 @@ impl Dom {
             Kind::Text(t) | Kind::Comment(t) => Some(t),
             Kind::Element { .. } => self.string(children[0]),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_match_stays_inside_subtree_and_follows_moves() {
+        let mut dom = Dom::new("[document]");
+        let section = dom.element(ROOT, "section", vec![]);
+        let group = dom.element(section, "div", vec![]);
+        let nested = dom.element(group, "p", vec![]);
+        let sibling = dom.element(section, "p", vec![]);
+        dom.element(ROOT, "footer", vec![]);
+
+        assert_eq!(dom.find(section, "p"), Some(nested));
+        assert_eq!(dom.find(section, "section"), None);
+        assert_eq!(dom.find(section, "footer"), None);
+        dom.insert_before(group, sibling);
+        assert_eq!(dom.find(section, "p"), Some(sibling));
+        dom.remove(group);
+        assert_eq!(dom.find(group, "p"), Some(nested));
+        assert_eq!(dom.find(section, "div"), None);
     }
 }

@@ -145,7 +145,9 @@ impl Converter<'_> {
                 parts.push(s);
             }
         }
-        let text = if name == "pre" || ctx.pre {
+        let text = if parts.len() == 1 {
+            parts.pop().expect("one child")
+        } else if name == "pre" || ctx.pre {
             parts.concat()
         } else {
             collapse_child_newlines(&parts)

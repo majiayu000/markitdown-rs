@@ -280,7 +280,9 @@ pub fn convert_ipynb(data: &[u8], charset: Option<&str>) -> Result<Document, Err
     let nb: serde_json::Value = serde_json::from_str(s.trim_start_matches('\u{feff}'))
         .map_err(|e| Error::Conversion(format!("invalid notebook JSON: {e}")))?;
     let bad = || Error::Conversion("Error converting .ipynb file".into());
-    let mut parts = Vec::new();
+    let mut markdown = String::new();
+    // Even an empty Markdown cell participates in the join.
+    let mut separator = "";
     let nb = nb.as_object().ok_or_else(bad)?;
     let mut title = None;
     let empty = Vec::new();
@@ -295,33 +297,40 @@ pub fn convert_ipynb(data: &[u8], charset: Option<&str>) -> Result<Document, Err
             .get("cell_type")
             .and_then(|t| t.as_str())
             .unwrap_or_default();
+        // Borrow source fragments from the parsed JSON instead of allocating
+        // one String per line, then another for each fenced cell.
+        let mut joined = String::new();
         let source = match cell.get("source") {
-            None => String::new(),
-            Some(serde_json::Value::String(s)) => s.clone(),
-            Some(serde_json::Value::Array(lines)) => lines
-                .iter()
-                .map(|l| l.as_str().map(str::to_string).ok_or_else(bad))
-                .collect::<Result<String, _>>()?,
+            None => "",
+            Some(serde_json::Value::String(s)) => s.as_str(),
+            Some(serde_json::Value::Array(lines)) => {
+                for line in lines {
+                    let line = line.as_str().ok_or_else(bad)?;
+                    joined.push_str(line);
+                    // Only array elements can be heading lines: the Python
+                    // converter iterates a string source character by character.
+                    if cell_type == "markdown"
+                        && title.is_none()
+                        && let Some(heading) = line.strip_prefix("# ")
+                    {
+                        title = Some(crate::pystr::strip(heading).to_string());
+                    }
+                }
+                &joined
+            }
             Some(_) => return Err(bad()),
         };
-        // the first "# " heading line of a markdown cell (iterating a string
-        // source yields characters, which never match)
-        if cell_type == "markdown"
-            && title.is_none()
-            && let Some(serde_json::Value::Array(lines)) = cell.get("source")
-        {
-            title = lines
-                .iter()
-                .filter_map(|l| l.as_str())
-                .find_map(|l| l.strip_prefix("# "))
-                .map(|t| crate::pystr::strip(t).to_string());
-        }
-        match cell_type {
-            "markdown" => parts.push(source),
-            "code" => parts.push(format!("```python\n{source}\n```")),
-            "raw" => parts.push(format!("```\n{source}\n```")),
-            _ => {}
-        }
+        let (open, close) = match cell_type {
+            "markdown" => ("", ""),
+            "code" => ("```python\n", "\n```"),
+            "raw" => ("```\n", "\n```"),
+            _ => continue,
+        };
+        markdown.push_str(separator);
+        markdown.push_str(open);
+        markdown.push_str(source);
+        markdown.push_str(close);
+        separator = "\n\n";
     }
     // the notebook metadata's title wins, even when null
     if let Some(t) = nb
@@ -335,8 +344,5 @@ pub fn convert_ipynb(data: &[u8], charset: Option<&str>) -> Result<Document, Err
             other => Some(other.to_string()),
         };
     }
-    Ok(Document {
-        markdown: parts.join("\n\n"),
-        title,
-    })
+    Ok(Document { markdown, title })
 }

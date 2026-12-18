@@ -134,14 +134,23 @@ pub fn float_repr(v: f64) -> String {
     if v.is_infinite() {
         return if v > 0.0 { "inf".into() } else { "-inf".into() };
     }
-    let sci = format!("{v:e}");
-    let (mantissa, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
+    // Rust's shortest {:e} rounds decimal ties up. serde_json's shortest
+    // digits use ties-to-even like CPython, but its notation cutoffs differ.
+    let repr = serde_json::to_string(&v).expect("a finite f64 is a JSON number");
+    let (mantissa, exp) = repr.split_once('e').unwrap_or((&repr, "0"));
     let exp: i32 = exp.parse().unwrap_or(0);
     let (sign, mantissa) = mantissa
         .strip_prefix('-')
         .map_or(("", mantissa), |m| ("-", m));
     let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
-    let decpt = exp + 1;
+    let significant = digits.trim_start_matches('0');
+    if significant.is_empty() {
+        return format!("{sign}0.0");
+    }
+    let point = mantissa.find('.').unwrap_or(mantissa.len());
+    let leading_zeros = digits.len() - significant.len();
+    let decpt = exp + point as i32 - leading_zeros as i32;
+    let digits = significant.trim_end_matches('0');
     if (-4 < decpt) && (decpt <= 16) {
         let d = digits.len() as i32;
         let s = if decpt <= 0 {
@@ -160,8 +169,9 @@ pub fn float_repr(v: f64) -> String {
         let m = if digits.len() > 1 {
             format!("{}.{}", &digits[..1], &digits[1..])
         } else {
-            digits
+            digits.to_string()
         };
+        let exp = decpt - 1;
         format!(
             "{sign}{m}e{}{:02}",
             if exp < 0 { '-' } else { '+' },
@@ -173,6 +183,30 @@ pub fn float_repr(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn float_repr_uses_python_ties_and_notation() {
+        // Chart values exactly halfway between two shortest representations.
+        for (value, expected) in [
+            (1e15 + 0.25, "1000000000000000.2"),
+            (1e15 + 0.75, "1000000000000000.8"),
+            (-140_737_488_355_328.0 - 0.125, "-140737488355328.12"),
+            (140_737_488_355_328.0 + 0.375, "140737488355328.38"),
+            (0.0, "0.0"),
+            (-0.0, "-0.0"),
+            (1.25e-5, "1.25e-05"),
+            (1.25e-4, "0.000125"),
+            (1e15, "1000000000000000.0"),
+            (1e16, "1e+16"),
+            (f64::from_bits(1), "5e-324"),
+            (f64::MAX, "1.7976931348623157e+308"),
+            (f64::INFINITY, "inf"),
+            (f64::NEG_INFINITY, "-inf"),
+            (f64::NAN, "nan"),
+        ] {
+            assert_eq!(float_repr(value), expected);
+        }
+    }
 
     #[test]
     fn normalize_output_matches_markitdown() {

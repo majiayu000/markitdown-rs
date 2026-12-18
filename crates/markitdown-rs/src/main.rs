@@ -43,6 +43,13 @@ struct Args {
     keep_data_uris: bool,
 }
 
+fn check_switch(arg: &str) -> Result<(), String> {
+    if let Some((flag, _)) = arg.split_once('=') {
+        return Err(format!("argument {flag}: does not take a value"));
+    }
+    Ok(())
+}
+
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
         filename: None,
@@ -66,10 +73,12 @@ fn parse_args() -> Result<Args, String> {
         };
         match flag.as_str() {
             "-h" | "--help" => {
+                check_switch(&a)?;
                 println!("{USAGE}");
                 std::process::exit(0);
             }
             "-v" | "--version" => {
+                check_switch(&a)?;
                 println!(
                     "markitdown {} (markitdown-rs, compatible with markitdown 0.1.9)",
                     env!("CARGO_PKG_VERSION")
@@ -80,7 +89,10 @@ fn parse_args() -> Result<Args, String> {
             "-x" | "--extension" => args.extension = Some(value("-x/--extension")?),
             "-m" | "--mime-type" => args.mime_type = Some(value("-m/--mime-type")?),
             "-c" | "--charset" => args.charset = Some(value("-c/--charset")?),
-            "--keep-data-uris" => args.keep_data_uris = true,
+            "--keep-data-uris" => {
+                check_switch(&a)?;
+                args.keep_data_uris = true;
+            }
             "-d"
             | "--use-docintel"
             | "--use-cu"

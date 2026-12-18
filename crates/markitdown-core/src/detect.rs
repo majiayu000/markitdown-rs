@@ -194,6 +194,19 @@ fn identify_text(data: &[u8]) -> Option<Sniff> {
 /// Markdown or plain text.
 fn classify_text(text: &str) -> Sniff {
     let t = text.trim_start_matches('\u{feff}').trim_start();
+    // Check the JSON container before inspecting its strings for HTML:
+    // notebook outputs can contain a complete rendered document. As in
+    // convert_ipynb, an initial byte order mark is not part of the JSON.
+    if (t.starts_with('{') || t.starts_with('['))
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(t)
+    {
+        if value.get("nbformat").is_some_and(|v| v.is_u64())
+            && value.get("cells").is_some_and(|v| v.is_array())
+        {
+            return sniff("application/json", &["ipynb"], true);
+        }
+        return sniff("application/json", &["json"], true);
+    }
     let lower: String = t.chars().take(1024).collect::<String>().to_lowercase();
     if lower.starts_with("<!doctype html")
         || lower.starts_with("<html")
@@ -205,14 +218,6 @@ fn classify_text(text: &str) -> Sniff {
     if lower.starts_with("<?xml") || lower.starts_with("<rss") || lower.starts_with("<feed") {
         return sniff("text/xml", &["xml"], true);
     }
-    if (t.starts_with('{') || t.starts_with('['))
-        && serde_json::from_str::<serde_json::Value>(text).is_ok()
-    {
-        if t.contains("\"nbformat\"") && t.contains("\"cells\"") {
-            return sniff("application/json", &["ipynb"], true);
-        }
-        return sniff("application/json", &["json"], true);
-    }
     if looks_like_csv(t) {
         return sniff("text/csv", &["csv"], true);
     }
@@ -222,7 +227,7 @@ fn classify_text(text: &str) -> Sniff {
     sniff("text/plain", &["txt"], true)
 }
 
-/// At least two lines with the same number (> 0) of commas.
+/// Try physical lines first; a quoted field can span lines or contain commas.
 fn looks_like_csv(t: &str) -> bool {
     let counts: Vec<usize> = t
         .lines()
@@ -230,5 +235,6 @@ fn looks_like_csv(t: &str) -> bool {
         .take(20)
         .map(|l| l.matches(',').count())
         .collect();
-    counts.len() >= 2 && counts[0] > 0 && counts.iter().all(|&c| c == counts[0])
+    (counts.len() >= 2 && counts[0] > 0 && counts.iter().all(|&c| c == counts[0]))
+        || crate::plain::looks_like_quoted_csv(t)
 }

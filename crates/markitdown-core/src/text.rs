@@ -83,7 +83,9 @@ fn decode_with(bytes: &[u8], encoding: &str, lossy: bool) -> Option<String> {
                 None
             }
         }
-        "latin-1" | "latin1" | "iso-8859-1" | "iso8859-1" | "l1" | "8859" | "cp819" => {
+        "latin-1" | "latin1" | "iso-8859-1" | "iso8859-1" | "l1" | "8859" | "cp819"
+        | "iso-ir-100" | "iso-8859-1:1987" | "iso8859-1:1987" | "iso-8859-1-1987"
+        | "csisolatin1" | "ibm819" | "iso8859" | "latin" => {
             Some(bytes.iter().map(|&b| b as char).collect())
         }
         "cp1252" | "windows-1252" => bytes

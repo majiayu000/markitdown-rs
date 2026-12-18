@@ -24,57 +24,56 @@ pub fn convert_csv(data: &[u8], charset: Option<&str>) -> Result<String, Error> 
         return Ok(String::new());
     }
     let ncols = rows.iter().map(Vec::len).max().unwrap_or(0);
-    for row in &mut rows {
-        row.resize(ncols, String::new());
+    // Write straight into the final buffer. Pad missing cells on output
+    // instead of allocating empty strings to extend every short row.
+    let mut out = String::with_capacity(content.len());
+    for (i, row) in rows.iter().enumerate() {
+        if i != 0 {
+            out.push('\n');
+        }
+        out.push('|');
+        for col in 0..ncols {
+            out.push(' ');
+            if let Some(cell) = row.get(col) {
+                push_cell(&mut out, cell);
+            }
+            out.push_str(" |");
+        }
+        if i == 0 {
+            out.push_str("\n|");
+            for _ in 0..ncols {
+                out.push_str(" --- |");
+            }
+        }
     }
-    let line = |row: &[String]| {
-        format!(
-            "| {} |",
-            row.iter()
-                .map(|c| escape_cell(c))
-                .collect::<Vec<_>>()
-                .join(" | ")
-        )
-    };
-    let mut out = vec![
-        line(&rows[0]),
-        format!("| {} |", vec!["---"; ncols].join(" | ")),
-    ];
-    out.extend(rows[1..].iter().map(|r| line(r)));
-    Ok(out.join("\n"))
+    Ok(out)
 }
 
-/// `_escape_table_cell`: escape pipes (doubling the backslashes in front of
-/// them), collapse line breaks to spaces.
-fn escape_cell(v: &str) -> String {
-    let mut out = String::with_capacity(v.len());
-    let chars: Vec<char> = v.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '\\' {
-            let start = i;
-            while i < chars.len() && chars[i] == '\\' {
-                i += 1;
-            }
-            let run = i - start;
-            if chars.get(i) == Some(&'|') {
-                // (?<!\\)(\\*)\| matches the whole backslash run
-                out.extend(std::iter::repeat_n('\\', run * 2));
-                out.push_str("\\|");
-                i += 1;
-            } else {
-                out.extend(std::iter::repeat_n('\\', run));
-            }
+/// Escape pipes and collapse embedded line breaks as in _escape_table_cell.
+fn push_cell(out: &mut String, cell: &str) {
+    let mut chars = cell.chars().peekable();
+    let mut backslashes = 0;
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            out.push(ch);
+            backslashes += 1;
             continue;
         }
-        if chars[i] == '|' {
-            out.push_str("\\|");
-        } else {
-            out.push(chars[i]);
+        match ch {
+            '|' => {
+                // Double the preceding run of backslashes, then escape the pipe.
+                out.extend(std::iter::repeat_n('\\', backslashes + 1));
+                out.push('|');
+            }
+            '\r' => {
+                chars.next_if_eq(&'\n');
+                out.push(' ');
+            }
+            '\n' => out.push(' '),
+            _ => out.push(ch),
         }
-        i += 1;
+        backslashes = 0;
     }
-    out.replace("\r\n", " ").replace(['\n', '\r'], " ")
 }
 
 fn trim_outer_blank_rows(rows: &mut Vec<Vec<String>>) {
@@ -93,6 +92,28 @@ fn trim_outer_blank_rows(rows: &mut Vec<Vec<String>>) {
     rows.truncate(end);
     rows.drain(header + 1..start);
     rows.drain(..header);
+}
+
+/// For a bounded sniffing sample whose physical lines disagree, check
+/// logical widths with the converter's CSV dialect (including doubled
+/// quotes). Only extend detection when a field actually contains a
+/// separator or a line break.
+pub(super) fn looks_like_quoted_csv(sample: &str) -> bool {
+    if !sample.contains('"') || !sample.contains(',') || !sample.contains(['\r', '\n']) {
+        return false;
+    }
+    let mut width = 0;
+    let mut count = 0;
+    let mut quoted = false;
+    for row in csv_rows(sample).iter().filter(|r| !r.is_empty()).take(20) {
+        if row.len() < 2 || (width != 0 && row.len() != width) {
+            return false;
+        }
+        width = row.len();
+        count += 1;
+        quoted |= row.iter().any(|field| field.contains([',', '\r', '\n']));
+    }
+    count >= 2 && quoted
 }
 
 /// `list(csv.reader(io.StringIO(content, newline="")))`, excel dialect.

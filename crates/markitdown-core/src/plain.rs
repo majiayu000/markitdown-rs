@@ -94,6 +94,28 @@ fn trim_outer_blank_rows(rows: &mut Vec<Vec<String>>) {
     rows.drain(..header);
 }
 
+/// For a bounded sniffing sample whose physical lines disagree, check
+/// logical widths with the converter's CSV dialect (including doubled
+/// quotes). Only extend detection when a field actually contains a
+/// separator or a line break.
+pub(super) fn looks_like_quoted_csv(sample: &str) -> bool {
+    if !sample.contains('"') || !sample.contains(',') || !sample.contains(['\r', '\n']) {
+        return false;
+    }
+    let mut width = 0;
+    let mut count = 0;
+    let mut quoted = false;
+    for row in csv_rows(sample).iter().filter(|r| !r.is_empty()).take(20) {
+        if row.len() < 2 || (width != 0 && row.len() != width) {
+            return false;
+        }
+        width = row.len();
+        count += 1;
+        quoted |= row.iter().any(|field| field.contains([',', '\r', '\n']));
+    }
+    count >= 2 && quoted
+}
+
 /// `list(csv.reader(io.StringIO(content, newline="")))`, excel dialect.
 fn csv_rows(content: &str) -> Vec<Vec<String>> {
     #[derive(PartialEq, Clone, Copy)]

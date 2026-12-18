@@ -338,6 +338,7 @@ fn format_object(c: &Option<Cell>) -> String {
                 "False".into()
             }
         }
+        Some(Cell::Date { year, month, day }) => format!("{year:04}-{month:02}-{day:02}"),
         Some(Cell::DateTime(d)) => d.py_str(),
         Some(Cell::Time(t)) => t.py_str(),
         Some(Cell::Duration(us)) => py_timedelta(*us),

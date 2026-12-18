@@ -279,7 +279,7 @@ another interface: the server has no authentication.
 
 markitdown plugins are Python code, so this server cannot load them
 (`MARKITDOWN_ENABLE_PLUGINS` has no effect, and it says so). For an MCP
-server with plugins such as markitdown-ocr, use the Python package:
+server with compatible plugins, use the Python package:
 `pip install 'markitdown-rs[mcp]'` installs markitdown-mcp 0.0.1a8's server
 on the same converters, as `markitdown-mcp` and `markitdown mcp` with its
 flags (`--http`, `--host`, `--port`, `--sse`), honouring
@@ -333,8 +333,8 @@ these work as in markitdown:
   `PRIORITY_SPECIFIC_FILE_FORMAT` / `PRIORITY_GENERIC_FILE_FORMAT`,
   subclasses of the built-ins (with the `_image_to_html` hooks of the DOCX,
   PPTX and XLSX converters), `enable_builtins=False`.
-- Plugins (`enable_plugins=True`, `markitdown.plugin` entry points); the
-  markitdown-ocr plugin gives the same output as with markitdown.
+- Plugins using `enable_plugins=True` and `markitdown.plugin` entry points
+  when their converter hooks match the Python API. See the OCR version note below.
 - `llm_client` / `llm_model` / `llm_prompt` for image descriptions and slide
   picture captions; `requests_session`; `exiftool_path`; `docintel_*` and
   `cu_*` (markitdown's Azure converters, which need the Azure SDKs).
@@ -355,13 +355,8 @@ markitdown-ocr` also installs it, and it overwrites this package's
 times slower) and uninstalling either package removes shared files. markitdown-rs
 warns about this, with the fix, when `markitdown` is imported (or the
 `markitdown` command runs), and also when another package's uninstall has
-left its `markitdown` module missing. Install plugins without that
-dependency instead:
-
-```bash
-pip install 'markitdown-rs[ocr]'          # markitdown-ocr's other dependencies
-pip install --no-deps markitdown-ocr
-```
+left its `markitdown` module missing. For a compatible plugin, install its
+other requirements separately and install the plugin with `--no-deps`.
 
 With uv, drop the dependency for the whole project in `pyproject.toml`:
 
@@ -370,9 +365,15 @@ With uv, drop the dependency for the whole project in `pyproject.toml`:
 override-dependencies = ["markitdown; sys_platform == 'never'"]
 ```
 
-or for one install: `uv pip install markitdown-rs markitdown-ocr --override
-overrides.txt` with that line in `overrides.txt`. If the warning appears,
-`pip uninstall -y markitdown markitdown-rs`, then install as above.
+If the warning appears, reinstall just one of the two distributions in a
+clean environment.
+
+**OCR version boundary.** markitdown-ocr 0.1.3 requires APIs from
+Microsoft's markitdown 0.1.10, which markitdown-rs 0.2.4 does not provide.
+The `ocr` extra installs dependencies, not the plugin, and bypassing
+dependency checks does not make it load. To use this OCR release, install
+Microsoft's markitdown 0.1.10 and markitdown-ocr 0.1.3 in a separate
+environment without markitdown-rs.
 
 Differences: unknown keyword arguments are ignored as in markitdown but
 named in a warning (unless plugins are enabled, since plugins read their

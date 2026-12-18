@@ -63,7 +63,7 @@ a { color: var(--accent); }
 <tbody>
 <tr><td>PDF (text layer)</td><td>yes, pdfminer-identical</td><td>yes (pdfminer and pdfplumber)</td><td>yes (plain text)</td><td>yes, with layout models</td><td>yes (markitdown)</td></tr>
 <tr><td>PDF tables without borders</td><td>yes, markitdown's detection</td><td>yes</td><td>no</td><td>yes (table models)</td><td>yes (markitdown)</td></tr>
-<tr><td>Scanned PDFs and images (OCR)</td><td>Python package, with the markitdown-ocr plugin (needs an LLM)</td><td>plugin (markitdown-ocr, needs an LLM)</td><td>no</td><td>yes (Tesseract, PaddleOCR, ...)</td><td>yes, built in</td></tr>
+<tr><td>Scanned PDFs and images (OCR)</td><td>markitdown-ocr 0.1.3 does not load with markitdown-rs 0.2.4</td><td>plugin (markitdown-ocr, needs an LLM)</td><td>no</td><td>yes (Tesseract, PaddleOCR, ...)</td><td>yes, built in</td></tr>
 <tr><td>Word <code>.docx</code></td><td>yes; custom <code>style_map</code> in the Python package</td><td>yes</td><td>yes</td><td>yes</td><td>yes</td></tr>
 <tr><td>PowerPoint <code>.pptx</code></td><td>yes</td><td>yes</td><td>yes</td><td>yes</td><td>yes</td></tr>
 <tr><td>Excel <code>.xlsx</code> / <code>.xls</code></td><td>yes / yes (Excel 3/4 too)</td><td>yes / yes</td><td>yes / no <em>README</em></td><td>yes</td><td>yes</td></tr>
@@ -77,7 +77,7 @@ a { color: var(--accent); }
 <tr><td>YouTube pages</td><td>metadata, description, transcript</td><td>metadata, description, transcript (extra)</td><td>no</td><td>not stated</td><td>no</td></tr>
 <tr><td>LLM image captions</td><td>Python package (<code>llm_client</code>)</td><td>yes (<code>llm_client</code>)</td><td>yes (<code>llm_client</code>) <em>README</em></td><td>yes (VLM backends)</td><td>AI cleanup pass</td></tr>
 <tr><td>Azure Document Intelligence, Content Understanding</td><td>Python package (markitdown's own converters; tested with mocked clients)</td><td>yes</td><td>no</td><td>not stated</td><td>no</td></tr>
-<tr><td>Plugins</td><td>Python package (markitdown-ocr tested)</td><td>yes</td><td>no</td><td>yes (OCR backends)</td><td>no</td></tr>
+<tr><td>Plugins</td><td>Python package (compatible <code>markitdown.plugin</code> entry points)</td><td>yes</td><td>no</td><td>yes (OCR backends)</td><td>no</td></tr>
 <tr><td>Python API</td><td>yes: <code>from markitdown import MarkItDown</code>, same API incl. custom converters</td><td>yes</td><td>no</td><td>yes</td><td>no</td></tr>
 <tr><td>Command line</td><td>Rust binary (fast); the Python package's <code>markitdown</code> with all of 0.1.9's flags</td><td>yes</td><td>yes</td><td>yes</td><td>no</td></tr>
 <tr><td>Rust library</td><td>yes (<code>markitdown-core</code>)</td><td>no</td><td>yes</td><td>yes</td><td>no</td></tr>
@@ -89,7 +89,8 @@ a { color: var(--accent); }
 <h2>When to use which</h2>
 <ul>
 <li><strong>You call markitdown from a shell, CI job, container, agent (MCP) or Python code</strong> and want the same Markdown without markitdown's dependency stack: markitdown-rs.</li>
-<li><strong>You need OCR, LLM captions, Azure or plugins</strong>: Python markitdown, or markitdown-rs's Python package, which runs them on the Rust converters (or MDFlux for a desktop app with OCR).</li>
+<li><strong>You need markitdown-ocr 0.1.3</strong>: use Microsoft's markitdown 0.1.10 in a separate environment, or choose MDFlux if you need a desktop app with OCR.</li>
+<li><strong>You need LLM captions, Azure or compatible plugins</strong>: Python markitdown, or the markitdown-rs Python package.</li>
 <li><strong>You need layout-model PDF parsing, many more formats or bindings in other languages</strong>, and do not need markitdown's exact output: xberg.</li>
 </ul>
 

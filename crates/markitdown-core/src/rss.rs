@@ -96,19 +96,21 @@ fn ns(e: &Element) -> Option<&str> {
 }
 
 /// `_get_children`: same-namespace children, or content:encoded.
-fn children<'a>(e: &'a Element, tag: &str) -> Vec<&'a Element> {
+fn children<'a, 'b>(
+    e: &'a Element,
+    tag: &'b str,
+) -> impl Iterator<Item = &'a Element> + use<'a, 'b> {
     let (want_ns, want_local) = if tag == "content:encoded" {
         (Some(CONTENT_NS), "encoded")
     } else {
         (ns(e), tag)
     };
     e.elements()
-        .filter(|c| ns(c) == want_ns && local(c) == want_local)
-        .collect()
+        .filter(move |c| ns(c) == want_ns && local(c) == want_local)
 }
 
 fn child<'a>(e: &'a Element, tag: &str) -> Option<&'a Element> {
-    children(e, tag).into_iter().next()
+    children(e, tag).next()
 }
 
 fn feed_type(root: &Element) -> Option<&'static str> {
@@ -117,7 +119,7 @@ fn feed_type(root: &Element) -> Option<&'static str> {
     }
     if local(root) == "feed"
         && ns(root).is_none_or(|n| n == ATOM_NS)
-        && !children(root, "entry").is_empty()
+        && child(root, "entry").is_some()
     {
         return Some("atom");
     }

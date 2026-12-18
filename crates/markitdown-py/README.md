@@ -15,8 +15,8 @@ print(result.markdown)                     # also result.text_content
 
 `convert`, `convert_local`, `convert_stream`, `convert_uri`, `convert_response`,
 `StreamInfo`, the exception classes, custom converters (`register_converter`,
-the `markitdown.converters` classes), plugins (`enable_plugins=True`, e.g.
-markitdown-ocr), `llm_client` image captions, `requests_session`,
+the `markitdown.converters` classes), compatible plugins (`enable_plugins=True`,
+`markitdown.plugin` entry points), `llm_client` image captions, `requests_session`,
 `exiftool_path` and the Azure `docintel_*` / `cu_*` options behave as in
 markitdown 0.1.9, and so does `style_map` (through mammoth, with the
 `docx` extra). Unknown keyword arguments are ignored, as in markitdown,
@@ -47,17 +47,24 @@ uv pip install 'target/wheels/markitdown_rs-0.2.0-cp310-abi3-macosx_11_0_arm64.w
 | `az-content-understanding` | azure-ai-contentunderstanding, azure-identity | `cu_endpoint=` |
 | `docx` | mammoth, lxml, beautifulsoup4, defusedxml | `style_map=` |
 | `mcp` | the MCP SDK | `markitdown-mcp` and `markitdown mcp` (markitdown-mcp 0.0.1a8's server, with plugins) |
-| `ocr` | markitdown-ocr's dependencies except `markitdown` | then `pip install --no-deps markitdown-ocr` |
+| `ocr` | Python dependencies for OCR, not the plugin | See the OCR version boundary below |
 | `all` | all of the above | |
 
 `pptx`, `xlsx`, `xls`, `pdf` and `outlook` exist but install nothing: those
 converters are built in.
 
-Plugins depend on Microsoft's `markitdown`, which would overwrite this
-package's `markitdown` module; install them with `--no-deps` (or, with uv,
-`override-dependencies = ["markitdown; sys_platform == 'never'"]`). The
-package warns, when `markitdown` is imported, if both are installed or if
+Plugins can depend on Microsoft's `markitdown`, which would overwrite this
+package's `markitdown` module. For a compatible plugin, install its other
+requirements separately and install the plugin with `--no-deps` (or use
+`override-dependencies = ["markitdown; sys_platform == 'never'"]` with uv).
+The package warns, when `markitdown` is imported, if both are installed or if
 its `markitdown` module was removed or replaced.
+
+**OCR version boundary.** markitdown-ocr 0.1.3 uses APIs from
+Microsoft's markitdown 0.1.10 that markitdown-rs 0.2.4 does not provide.
+It cannot load with this Rust-backed release even if installed with
+`--no-deps`. To use this OCR release, install Microsoft's markitdown 0.1.10
+and markitdown-ocr 0.1.3 in a separate environment without markitdown-rs.
 
 Or install it into a development environment and run the tests:
 

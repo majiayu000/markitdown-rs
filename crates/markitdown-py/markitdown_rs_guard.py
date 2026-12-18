@@ -22,12 +22,14 @@ markitdown, such as markitdown-ocr. To fix it:
 
     pip uninstall -y markitdown markitdown-rs
     pip install markitdown-rs
-    pip install --no-deps markitdown-ocr      # plugins without their markitdown dependency
 
-`pip install 'markitdown-rs[ocr]'` installs markitdown-ocr's other
-dependencies. With uv, add `markitdown; sys_platform == 'never'` to
-override-dependencies instead. Set MARKITDOWN_RS_ALLOW_MARKITDOWN=1 to
-silence this warning.
+For a compatible plugin, install its other requirements separately, then
+install the plugin with `--no-deps`.
+markitdown-ocr 0.1.3 does not load with markitdown-rs 0.2.4.
+For that OCR release, use Microsoft's markitdown 0.1.10 and markitdown-ocr
+0.1.3 in a separate environment without markitdown-rs.
+
+Set MARKITDOWN_RS_ALLOW_MARKITDOWN=1 to silence this warning.
 """
 
 DAMAGED = """\

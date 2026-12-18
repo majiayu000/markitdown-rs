@@ -111,6 +111,60 @@ fn child<'a>(e: &'a Element, tag: &str) -> Option<&'a Element> {
     children(e, tag).into_iter().next()
 }
 
+/// Match the feed root and a direct channel/entry in the bounded sniffing
+/// sample, without requiring a complete document or parsing the item bodies.
+pub(super) fn has_feed_prefix(sample: &str) -> bool {
+    use quick_xml::{NsReader, events::Event, name::ResolveResult};
+
+    let mut reader = NsReader::from_str(sample);
+    reader.config_mut().trim_text(true);
+    let (field, namespace) = loop {
+        match reader.read_resolved_event() {
+            Ok((_, Event::Decl(_) | Event::PI(_) | Event::Comment(_) | Event::DocType(_))) => {}
+            Ok((ns, Event::Start(tag))) => {
+                let namespace = match ns {
+                    ResolveResult::Unbound => None,
+                    ResolveResult::Bound(uri) => Some(uri.as_ref().to_vec()),
+                    ResolveResult::Unknown(_) => return false,
+                };
+                if tag.name().as_ref() == b"rss" {
+                    break ("channel", namespace);
+                }
+                if tag.local_name().as_ref() == b"feed"
+                    && namespace.as_deref().is_none_or(|n| n == ATOM_NS.as_bytes())
+                {
+                    break ("entry", namespace);
+                }
+                return false;
+            }
+            _ => return false,
+        }
+    };
+    let mut depth = 0;
+    while let Ok((ns, event)) = reader.read_resolved_event() {
+        match event {
+            Event::Start(ref tag) | Event::Empty(ref tag) => {
+                if depth == 0
+                    && tag.local_name().as_ref() == field.as_bytes()
+                    && match ns {
+                        ResolveResult::Unbound => namespace.is_none(),
+                        ResolveResult::Bound(uri) => Some(uri.as_ref()) == namespace.as_deref(),
+                        ResolveResult::Unknown(_) => false,
+                    }
+                {
+                    return true;
+                }
+                depth += usize::from(matches!(event, Event::Start(_)));
+            }
+            Event::End(_) if depth == 0 => break,
+            Event::End(_) => depth -= 1,
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn feed_type(root: &Element) -> Option<&'static str> {
     if &*root.name == "rss" {
         return Some("rss");

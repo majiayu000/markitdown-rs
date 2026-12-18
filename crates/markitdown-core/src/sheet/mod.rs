@@ -21,6 +21,12 @@ pub enum Cell {
     Float(f64),
     Str(String),
     Bool(bool),
+    /// A date without a time, as returned by openpyxl for ISO date cells.
+    Date {
+        year: i64,
+        month: u32,
+        day: u32,
+    },
     DateTime(DateTime),
     Time(Time),
     /// timedelta in microseconds

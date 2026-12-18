@@ -316,15 +316,16 @@ fn from_iso8601(s: &str) -> Option<Cell> {
                 it.next()?.parse().ok()?,
                 it.next()?.parse().ok()?,
             );
-            let time = match t {
-                Some(t) => parse_time(t)?,
-                None => Time {
-                    hour: 0,
-                    minute: 0,
-                    second: 0,
-                    micro: 0,
-                },
+            // A Python date is not a midnight datetime: pandas keeps it
+            // as an object, even when the entire column contains dates.
+            let Some(t) = t else {
+                return Some(Cell::Date {
+                    year: y,
+                    month: m,
+                    day: dd,
+                });
             };
+            let time = parse_time(t)?;
             Some(Cell::DateTime(DateTime {
                 year: y,
                 month: m,
@@ -335,6 +336,40 @@ fn from_iso8601(s: &str) -> Option<Cell> {
         (None, Some(t)) => parse_time(t).map(Cell::Time),
         (None, None) => None,
     }
+}
+
+#[test]
+fn iso_date_stays_a_date_in_a_mixed_column() {
+    let html = crate::sheet::frame::to_html(&[
+        vec![Cell::Str("Due".into())],
+        vec![from_iso8601("2026-02-01").unwrap()],
+        vec![from_iso8601("2026-02-02T12:30:00").unwrap()],
+        vec![Cell::Str("Pending".into())],
+    ]);
+    assert!(html.contains("<td>2026-02-01</td>"));
+    assert!(html.contains("<td>2026-02-02 12:30:00</td>"));
+}
+
+#[test]
+fn iso_date_column_has_object_missing_values() {
+    let html = crate::sheet::frame::to_html(&[
+        vec![from_iso8601("2026-01-01").unwrap()],
+        vec![from_iso8601("2026-02-01").unwrap()],
+        vec![Cell::Empty],
+    ]);
+    assert!(html.contains("<th>2026-01-01</th>"));
+    assert!(html.contains("<td>NaN</td>"));
+}
+
+#[test]
+fn iso_date_explicit_midnight_still_has_datetime_semantics() {
+    let html = crate::sheet::frame::to_html(&[
+        vec![Cell::Str("Recorded".into())],
+        vec![from_iso8601("2026-02-01T00:00:00").unwrap()],
+        vec![Cell::Empty],
+    ]);
+    assert!(html.contains("<td>2026-02-01</td>"));
+    assert!(html.contains("<td>NaT</td>"));
 }
 
 /// Column number (1-based) of an A1 reference.
@@ -652,7 +687,13 @@ fn sheet_rows(
         for c in row.children_named("s:c") {
             col_counter = c.attr("r").and_then(column_of).unwrap_or(col_counter + 1);
             let _ = c.attr("r").and_then(row_of);
-            cells.push((col_counter, cell_value(c, shared, styles, date1904)?));
+            // pandas represents both absent cells and explicit empty
+            // strings as "" before trimming rows and naming headers.
+            let value = match cell_value(c, shared, styles, date1904)? {
+                Cell::Str(s) if s.is_empty() => Cell::Empty,
+                other => other,
+            };
+            cells.push((col_counter, value));
         }
         let width = cells.last().map_or(0, |(col, _)| *col);
         if width > MAX_COLS {
@@ -682,4 +723,55 @@ fn sheet_rows(
         row.resize(width, Cell::Empty);
     }
     Ok(data)
+}
+
+#[cfg(test)]
+mod empty_string_tests {
+    use super::*;
+
+    fn rows(body: &str) -> Vec<Vec<Cell>> {
+        let xml = format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{body}</sheetData></worksheet>"#
+        );
+        let styles = Styles {
+            date: vec![],
+            timedelta: vec![],
+        };
+        sheet_rows(
+            &parse(xml.as_bytes()).unwrap(),
+            &[String::new(), "Name".into(), " ".into()],
+            &styles,
+            false,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn trim_empty_shared_and_inline_strings_at_the_sheet_edges() {
+        let data = rows(
+            r#"<row><c t="s"><v>1</v></c><c t="s"><v>0</v></c></row>
+               <row><c><v>2</v></c><c t="inlineStr"><is><t/></is></c></row>
+               <row><c t="s"><v>0</v></c></row>"#,
+        );
+        assert_eq!(data, [vec![Cell::Str("Name".into())], vec![Cell::Int(2)]]);
+    }
+
+    #[test]
+    fn empty_string_header_gets_the_same_placeholder_as_a_missing_cell() {
+        let data = rows(
+            r#"<row><c t="s"><v>0</v></c><c t="s"><v>1</v></c></row>
+               <row><c><v>1</v></c><c t="s"><v>1</v></c></row>"#,
+        );
+        assert!(crate::sheet::frame::to_html(&data).contains("<th>Unnamed: 0</th>"));
+    }
+
+    #[test]
+    fn keep_whitespace_and_blank_rows_inside_the_sheet() {
+        let data = rows(
+            r#"<row><c t="s"><v>1</v></c></row><row/>
+               <row><c t="s"><v>2</v></c></row>"#,
+        );
+        assert_eq!(data[1], [Cell::Empty]);
+        assert_eq!(data[2], [Cell::Str(" ".into())]);
+    }
 }

@@ -71,6 +71,18 @@ fn http_source_named_by_content_disposition() {
 }
 
 #[test]
+fn quoted_download_name_selects_the_csv_converter() {
+    let base = serve(1, |_| {
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\
+                    Content-Disposition: attachment; filename=\"report; Q1.csv\"\r\n";
+        (head.into(), b"city\nBoston\n".to_vec())
+    });
+    let (ok, out, err) = run(&format!("{base}/download"));
+    assert!(ok, "{err}");
+    assert_eq!(out, "| city |\n| --- |\n| Boston |\n");
+}
+
+#[test]
 fn http_redirect_then_extension_from_url() {
     let base = serve(2, |path| match path {
         "/old" => (
@@ -207,4 +219,12 @@ fn http_bodies_have_the_decompression_limit() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("exceeds 1000 bytes"), "{err}");
     assert!(run_with("10000").status.success());
+}
+
+#[test]
+fn data_uri_respects_an_explicit_utf8_signature_codec() {
+    let (ok, out, err) =
+        run("data:text/plain;charset=utf-8-sig,%EF%BB%BFhello%20%E4%B8%AD%E6%96%87");
+    assert!(ok, "{err}");
+    assert_eq!(out, "hello 中文\n");
 }

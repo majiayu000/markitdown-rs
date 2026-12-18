@@ -18,6 +18,7 @@ enum Column {
     Bool(Vec<bool>),
     Str(Vec<Option<String>>),
     DateTime(Vec<Option<DateTime>>),
+    Duration(Vec<Option<i64>>),
     /// object dtype; None is NaN
     Object(Vec<Option<Cell>>),
 }
@@ -172,6 +173,17 @@ fn infer(values: &[&Cell]) -> Column {
                 .collect(),
         );
     }
+    if !present.is_empty() && present.iter().all(|c| matches!(c, Cell::Duration(_))) {
+        return Column::Duration(
+            objs.into_iter()
+                .map(|o| match o {
+                    Some(Cell::Duration(us)) => Some(us),
+                    None => None,
+                    _ => unreachable!(),
+                })
+                .collect(),
+        );
+    }
     Column::Object(objs)
 }
 
@@ -297,10 +309,12 @@ fn escape_controls(s: &str) -> String {
         .replace('\n', "\\n")
 }
 
+const MICROS_PER_DAY: i64 = 86_400_000_000;
+
 /// `str(datetime.timedelta)`
 fn py_timedelta(us: i64) -> String {
-    let days = us.div_euclid(86_400_000_000);
-    let rest = us.rem_euclid(86_400_000_000);
+    let days = us.div_euclid(MICROS_PER_DAY);
+    let rest = us.rem_euclid(MICROS_PER_DAY);
     let t = super::Time::from_micros(rest);
     let hms = format!("{}:{:02}:{:02}", t.hour, t.minute, t.second);
     let hms = if t.micro == 0 {
@@ -387,8 +401,74 @@ fn format_column(col: &Column) -> Vec<String> {
                 })
                 .collect()
         }
+        Column::Duration(v) => {
+            // pandas uses a single day-only format for the entire column
+            // when every non-missing duration is a whole number of days.
+            let days_only = v.iter().flatten().all(|us| us % MICROS_PER_DAY == 0);
+            v.iter()
+                .map(|us| {
+                    let Some(us) = us else {
+                        return "NaT".into();
+                    };
+                    let days = us.div_euclid(MICROS_PER_DAY);
+                    if days_only {
+                        return format!("{days} days");
+                    }
+                    let time = super::Time::from_micros(us.rem_euclid(MICROS_PER_DAY));
+                    let sign = if days < 0 { "+" } else { "" };
+                    format!("{days} days {sign}{}", time.py_str())
+                })
+                .collect()
+        }
         Column::Object(v) => v.iter().map(format_object).collect(),
     }
+}
+
+#[test]
+fn duration_column_renders_partial_days_and_missing_values() {
+    let values = [
+        Cell::Duration(1_250_000),
+        Cell::Duration(-20_000_000),
+        Cell::Duration(0),
+        Cell::Duration(-86_400_000_000),
+        Cell::Empty,
+    ];
+    assert_eq!(
+        format_column(&infer(&values.iter().collect::<Vec<_>>())),
+        [
+            "0 days 00:00:01.250000",
+            "-1 days +23:59:40",
+            "0 days 00:00:00",
+            "-1 days +00:00:00",
+            "NaT"
+        ]
+    );
+}
+
+#[test]
+fn duration_column_omits_time_for_whole_days() {
+    let values = [
+        Cell::Duration(86_400_000_000),
+        Cell::Str("NA".into()),
+        Cell::Duration(-172_800_000_000),
+    ];
+    assert_eq!(
+        format_column(&infer(&values.iter().collect::<Vec<_>>())),
+        ["1 days", "NaT", "-2 days"]
+    );
+}
+
+#[test]
+fn duration_column_mixed_with_text_keeps_python_object_format() {
+    let values = [
+        Cell::Duration(129_600_000_000),
+        Cell::Str("Pending".into()),
+        Cell::Empty,
+    ];
+    assert_eq!(
+        format_column(&infer(&values.iter().collect::<Vec<_>>())),
+        ["1 day, 12:00:00", "Pending", "NaN"]
+    );
 }
 
 /// `_write_cell`: html-escape, strip, and keep double spaces as &nbsp;.
@@ -400,10 +480,10 @@ fn cell_html(s: &str) -> String {
     pystr::strip(&escaped).replace("  ", "&nbsp;&nbsp;")
 }
 
-/// Header labels: "Unnamed: i" for blanks, then `dedup_names`, whose
-/// counts dict treats `True` and `1` as the same name.
+/// PythonParser gives real labels priority over "Unnamed: i" placeholders.
+/// A generated suffix must not take a label from any other column.
 fn column_names(header: &[Cell]) -> Vec<String> {
-    let mut labels: Vec<(Key, String)> = header
+    let (keys, mut labels): (Vec<_>, Vec<_>) = header
         .iter()
         .enumerate()
         .map(|(i, c)| match c {
@@ -416,23 +496,38 @@ fn column_names(header: &[Cell]) -> Vec<String> {
             Cell::Str(s) => (key(c), escape_controls(s)),
             other => (key(other), format_object(&Some(other.clone()))),
         })
+        .unzip();
+    // Compare original strings, not their escaped HTML display values.
+    let mut reserved: std::collections::HashSet<String> = keys
+        .iter()
+        .filter_map(|k| match k {
+            Key::Str(s) => Some(s.clone()),
+            _ => None,
+        })
         .collect();
-    let mut counts: std::collections::HashMap<Key, usize> = std::collections::HashMap::new();
-    for label in labels.iter_mut() {
-        let mut cur = *counts.get(&label.0).unwrap_or(&0);
-        while cur > 0 {
-            counts.insert(
-                std::mem::replace(&mut label.0, Key::Other(String::new())),
-                cur + 1,
-            );
-            let shown = format!("{}.{cur}", label.1);
-            *label = (Key::Str(shown.clone()), shown);
-            cur = *counts.get(&label.0).unwrap_or(&0);
+    let mut counts = std::collections::HashMap::<&Key, usize>::new();
+    let (unnamed, named): (Vec<_>, Vec<_>) =
+        (0..header.len()).partition(|&i| matches!(header[i], Cell::Empty));
+    for i in named.into_iter().chain(unnamed) {
+        let n = counts.entry(&keys[i]).or_default();
+        if *n == 0 {
+            *n = 1;
+            continue;
         }
-        let k = std::mem::replace(&mut label.0, Key::Other(String::new()));
-        counts.insert(k, cur + 1);
+        let base = match &keys[i] {
+            Key::Str(s) => s,
+            _ => &labels[i],
+        };
+        loop {
+            let candidate = format!("{base}.{n}");
+            *n += 1;
+            if reserved.insert(candidate.clone()) {
+                labels[i] = escape_controls(&candidate);
+                break;
+            }
+        }
     }
-    labels.into_iter().map(|(_, shown)| shown).collect()
+    labels
 }
 
 /// `pd.read_excel(sheet).to_html(index=False)` for one sheet's rows.
@@ -462,4 +557,41 @@ pub fn to_html(rows: &[Vec<Cell>]) -> String {
     }
     html.push_str("</tbody></table>");
     html
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+
+    fn text(s: &str) -> Cell {
+        Cell::Str(s.to_owned())
+    }
+
+    #[test]
+    fn reserve_explicit_suffixes_even_if_they_appear_later() {
+        let header = ["x", "x", "x.1", "x.1", "x.1.1", "x"].map(text);
+        assert_eq!(
+            column_names(&header),
+            ["x", "x.2", "x.1", "x.1.2", "x.1.1", "x.3"]
+        );
+    }
+
+    #[test]
+    fn prefer_a_real_label_to_an_unnamed_placeholder() {
+        let header = [Cell::Empty, text("Unnamed: 0"), text("Unnamed: 0.1")];
+        assert_eq!(
+            column_names(&header),
+            ["Unnamed: 0.2", "Unnamed: 0", "Unnamed: 0.1"]
+        );
+    }
+
+    #[test]
+    fn numeric_headers_keep_python_key_equality() {
+        let header = [Cell::Int(1), Cell::Bool(true), text("True.1")];
+        assert_eq!(column_names(&header), ["1", "True.2", "True.1"]);
+        assert_eq!(
+            column_names(&[text("x"), text("x"), Cell::Empty]),
+            ["x", "x.1", "Unnamed: 2"]
+        );
+    }
 }

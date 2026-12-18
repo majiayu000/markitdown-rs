@@ -25,26 +25,41 @@ fn by_tag<'a>(e: &'a Element, tag: &str, out: &mut Vec<&'a Element>) {
     }
 }
 
-fn all_texts(root: &Element, tag: &str) -> Vec<String> {
-    fn collect(e: &Element, out: &mut String) {
-        for c in &e.children {
-            match c {
-                Node::Text(t) => out.push_str(t),
-                Node::Element(e) => collect(e, out),
-            }
+fn collect_text(e: &Element, out: &mut String) {
+    for c in &e.children {
+        match c {
+            Node::Text(t) => out.push_str(t),
+            Node::Element(e) => collect_text(e, out),
         }
     }
+}
+
+fn element_text(e: &Element) -> Option<String> {
+    let mut s = String::new();
+    collect_text(e, &mut s);
+    let text = pystr::strip(&s);
+    if text.is_empty() {
+        None
+    } else if text.len() == s.len() {
+        Some(s)
+    } else {
+        Some(text.to_string())
+    }
+}
+
+fn all_texts(root: &Element, tag: &str) -> Vec<String> {
     let mut found = Vec::new();
     by_tag(root, tag, &mut found);
-    found
-        .into_iter()
-        .filter_map(|n| {
-            let mut s = String::new();
-            collect(n, &mut s);
-            let s = pystr::strip(&s).to_string();
-            (!s.is_empty()).then_some(s)
-        })
-        .collect()
+    found.into_iter().filter_map(element_text).collect()
+}
+
+fn first_text(root: &Element, tag: &str) -> Option<String> {
+    if &*root.name == tag
+        && let Some(text) = element_text(root)
+    {
+        return Some(text);
+    }
+    root.elements().find_map(|child| first_text(child, tag))
 }
 
 /// posixpath.normpath (no leading slash handling needed for zip names)
@@ -85,7 +100,7 @@ pub fn convert(data: &[u8], keep_data_uris: bool) -> Result<Document, Error> {
         .unwrap_or_default()
         .to_string();
     let opf = parse(&zip.read(&opf_path)?.ok_or_else(|| missing(&opf_path))?)?;
-    let first = |tag: &str| all_texts(&opf, tag).into_iter().next();
+    let first = |tag: &str| first_text(&opf, tag);
     let title = first("dc:title");
     let metadata: Vec<(&str, Option<String>)> = vec![
         ("Title", title.clone()),

@@ -563,6 +563,15 @@ def test_guard(tmp_path, monkeypatch, capsys):
     # Microsoft's markitdown next to it, in either install order
     (tmp_path / "markitdown-0.1.9.dist-info").mkdir()
     assert guard.check(str(tmp_path)) == ("conflict", "markitdown-0.1.9.dist-info")
+    monkeypatch.setattr(guard, "__file__", str(tmp_path / "markitdown_rs_guard.py"))
+    monkeypatch.delenv("MARKITDOWN_RS_ALLOW_MARKITDOWN", raising=False)
+    guard.warn()
+    warning = capsys.readouterr().err
+    assert "pip install --no-deps markitdown-ocr" not in warning
+    assert "markitdown-ocr 0.1.3 does not load with markitdown-rs 0.2.4" in warning
+    assert "separate environment" in warning
+    assert "`--no-deps`" in warning
+    guard._checked = False
     # `pip uninstall markitdown` then removes or leaves foreign files
     (tmp_path / "markitdown-0.1.9.dist-info").rmdir()
     init.write_text("from ._markitdown import MarkItDown")
@@ -571,7 +580,6 @@ def test_guard(tmp_path, monkeypatch, capsys):
     assert guard.check(str(tmp_path)) == ("damaged", "missing")
 
     # the hook reports once, at the first import of markitdown
-    monkeypatch.setattr(guard, "__file__", str(tmp_path / "markitdown_rs_guard.py"))
     monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
     guard.install()
     assert guard._ImportHook.find_spec("json") is None

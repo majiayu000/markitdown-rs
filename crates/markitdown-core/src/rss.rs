@@ -54,15 +54,34 @@ enum ContentKind {
 }
 
 fn parse(data: &[u8]) -> Result<Element, Error> {
-    // expat decodes by the XML declaration; UTF-8 otherwise
+    // Expat detects a UTF-16 BOM or the byte order of the opening XML
+    // markup before it looks for the encoding in the declaration.
+    let utf16 = match data {
+        [0xff, 0xfe, 0, 0, ..] => None, // UTF-32LE, not a UTF-16 BOM
+        [0xff, 0xfe, rest @ ..] => Some((rest, "utf-16le")),
+        [0xfe, 0xff, rest @ ..] => Some((rest, "utf-16be")),
+        [b'<' | b' ' | b'\t' | b'\r' | b'\n', 0, _, 0, ..] => Some((data, "utf-16le")),
+        [0, b'<' | b' ' | b'\t' | b'\r' | b'\n', 0, _, ..] => Some((data, "utf-16be")),
+        _ => None,
+    };
     let decoded;
-    let bytes = match declared_xml_encoding(data) {
-        Some(enc) if !matches!(enc.as_str(), "utf-8" | "utf8") => {
-            decoded = text::decode(data, &enc)
-                .ok_or_else(|| Error::Xml(format!("cannot decode feed as {enc}")))?;
-            decoded.as_bytes()
+    let bytes = if let Some((body, enc)) = utf16 {
+        decoded = text::decode(body, enc)
+            .ok_or_else(|| Error::Xml(format!("cannot decode feed as {enc}")))?;
+        if declared_xml_encoding(decoded.as_bytes())
+            .is_some_and(|decl| decl != "utf-16" && decl != enc)
+        {
+            return Err(Error::Xml("encoding does not match UTF-16 feed".into()));
         }
-        _ => data,
+        decoded.as_bytes()
+    } else if let Some(enc) = declared_xml_encoding(data)
+        && !matches!(enc.as_str(), "utf-8" | "utf8")
+    {
+        decoded = text::decode(data, &enc)
+            .ok_or_else(|| Error::Xml(format!("cannot decode feed as {enc}")))?;
+        decoded.as_bytes()
+    } else {
+        data
     };
     let opts = ParseOptions {
         namespaces: &[],
@@ -96,19 +115,75 @@ fn ns(e: &Element) -> Option<&str> {
 }
 
 /// `_get_children`: same-namespace children, or content:encoded.
-fn children<'a>(e: &'a Element, tag: &str) -> Vec<&'a Element> {
+fn children<'a, 'b>(
+    e: &'a Element,
+    tag: &'b str,
+) -> impl Iterator<Item = &'a Element> + use<'a, 'b> {
     let (want_ns, want_local) = if tag == "content:encoded" {
         (Some(CONTENT_NS), "encoded")
     } else {
         (ns(e), tag)
     };
     e.elements()
-        .filter(|c| ns(c) == want_ns && local(c) == want_local)
-        .collect()
+        .filter(move |c| ns(c) == want_ns && local(c) == want_local)
 }
 
 fn child<'a>(e: &'a Element, tag: &str) -> Option<&'a Element> {
-    children(e, tag).into_iter().next()
+    children(e, tag).next()
+}
+
+/// Match the feed root and a direct channel/entry in the bounded sniffing
+/// sample, without requiring a complete document or parsing the item bodies.
+pub(super) fn has_feed_prefix(sample: &str) -> bool {
+    use quick_xml::{NsReader, events::Event, name::ResolveResult};
+
+    let mut reader = NsReader::from_str(sample);
+    reader.config_mut().trim_text(true);
+    let (field, namespace) = loop {
+        match reader.read_resolved_event() {
+            Ok((_, Event::Decl(_) | Event::PI(_) | Event::Comment(_) | Event::DocType(_))) => {}
+            Ok((ns, Event::Start(tag))) => {
+                let namespace = match ns {
+                    ResolveResult::Unbound => None,
+                    ResolveResult::Bound(uri) => Some(uri.as_ref().to_vec()),
+                    ResolveResult::Unknown(_) => return false,
+                };
+                if tag.name().as_ref() == b"rss" {
+                    break ("channel", namespace);
+                }
+                if tag.local_name().as_ref() == b"feed"
+                    && namespace.as_deref().is_none_or(|n| n == ATOM_NS.as_bytes())
+                {
+                    break ("entry", namespace);
+                }
+                return false;
+            }
+            _ => return false,
+        }
+    };
+    let mut depth = 0;
+    while let Ok((ns, event)) = reader.read_resolved_event() {
+        match event {
+            Event::Start(ref tag) | Event::Empty(ref tag) => {
+                if depth == 0
+                    && tag.local_name().as_ref() == field.as_bytes()
+                    && match ns {
+                        ResolveResult::Unbound => namespace.is_none(),
+                        ResolveResult::Bound(uri) => Some(uri.as_ref()) == namespace.as_deref(),
+                        ResolveResult::Unknown(_) => false,
+                    }
+                {
+                    return true;
+                }
+                depth += usize::from(matches!(event, Event::Start(_)));
+            }
+            Event::End(_) if depth == 0 => break,
+            Event::End(_) => depth -= 1,
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn feed_type(root: &Element) -> Option<&'static str> {
@@ -117,7 +192,7 @@ fn feed_type(root: &Element) -> Option<&'static str> {
     }
     if local(root) == "feed"
         && ns(root).is_none_or(|n| n == ATOM_NS)
-        && !children(root, "entry").is_empty()
+        && child(root, "entry").is_some()
     {
         return Some("atom");
     }

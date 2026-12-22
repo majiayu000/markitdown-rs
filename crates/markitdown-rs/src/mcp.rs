@@ -185,7 +185,7 @@ pub fn main(args: impl Iterator<Item = String>) -> Result<(), String> {
                      --host HOST  Host to bind to (default: 127.0.0.1)\n  \
                      --port PORT  Port to listen on (default: 3001)\n\n\
                      markitdown plugins are Python code: MARKITDOWN_ENABLE_PLUGINS has no\n\
-                     effect here. For plugins (e.g. markitdown-ocr), run markitdown-mcp from\n\
+                     effect here. For compatible plugins, run markitdown-mcp from\n\
                      the Python package: pip install 'markitdown-rs[mcp]'"
                 );
                 return Ok(());

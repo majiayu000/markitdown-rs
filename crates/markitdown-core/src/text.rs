@@ -62,7 +62,14 @@ pub fn decode_lossy(bytes: &[u8], encoding: &str) -> Option<String> {
 fn decode_with(bytes: &[u8], encoding: &str, lossy: bool) -> Option<String> {
     let label = normalize(encoding);
     match label.as_str() {
-        "utf-8" | "utf8" | "u8" | "utf" => {
+        "utf-8" | "utf8" | "u8" | "utf" | "utf-8-sig" => {
+            // Python's utf-8-sig removes one initial signature, not embedded
+            // or repeated U+FEFF characters. Plain utf-8 retains it.
+            let bytes = if label == "utf-8-sig" {
+                bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
+            } else {
+                bytes
+            };
             if lossy {
                 Some(String::from_utf8_lossy(bytes).into_owned())
             } else {
@@ -88,6 +95,23 @@ fn decode_with(bytes: &[u8], encoding: &str, lossy: bool) -> Option<String> {
         | "csisolatin1" | "ibm819" | "iso8859" | "latin" => {
             Some(bytes.iter().map(|&b| b as char).collect())
         }
+        // WHATWG deliberately aliases Latin-5 to Windows-1254, while
+        // Python's ISO-8859-9 codec preserves all C1 control bytes.
+        "iso-8859-9" | "iso8859-9" | "iso8859-9:1989" | "latin5" | "latin-5" | "l5"
+        | "iso-ir-148" | "csisolatin5" | "iso-8859-9:1989" => Some(
+            bytes
+                .iter()
+                .map(|&b| match b {
+                    0xd0 => 'Ğ',
+                    0xdd => 'İ',
+                    0xde => 'Ş',
+                    0xf0 => 'ğ',
+                    0xfd => 'ı',
+                    0xfe => 'ş',
+                    _ => b as char,
+                })
+                .collect(),
+        ),
         "cp1252" | "windows-1252" => bytes
             .iter()
             .map(|&b| match b {

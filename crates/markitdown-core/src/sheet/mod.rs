@@ -7,6 +7,7 @@ mod biff4;
 mod frame;
 mod xls;
 mod xlsx;
+mod xlsx_iso;
 
 use crate::{EmbeddedImage, Error, ImageHook, ImageRequest, Options, StreamInfo};
 

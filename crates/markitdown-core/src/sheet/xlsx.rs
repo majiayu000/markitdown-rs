@@ -1,7 +1,7 @@
 //! XLSX cells the way openpyxl (read-only, data_only) and pandas'
 //! `_convert_cell` produce them.
 
-use super::{Cell, DateTime, Time, epoch_days};
+use super::{Cell, DateTime, Time, epoch_days, xlsx_iso::from_iso8601};
 use crate::xml::{self, Element, Node, ParseOptions};
 use crate::zip::Archive;
 use crate::{Error, StreamInfo, pystr};
@@ -283,93 +283,6 @@ fn from_excel(value: f64, date1904: bool, timedelta: bool) -> Option<Cell> {
         day += 1;
     }
     DateTime::from_epoch_micros(epoch_days(date1904) + day, ms * 1000).map(Cell::DateTime)
-}
-
-/// `openpyxl.utils.datetime.from_ISO8601` for the common forms.
-fn from_iso8601(s: &str) -> Option<Cell> {
-    let s = s.trim();
-    let (date, time) = match s.split_once(['T', ' ']) {
-        Some((d, t)) => (Some(d), Some(t)),
-        None if s.contains(':') => (None, Some(s)),
-        None => (Some(s), None),
-    };
-    let parse_time = |t: &str| -> Option<Time> {
-        let t = t.trim_end_matches('Z');
-        let mut it = t.split(':');
-        let hour = it.next()?.parse().ok()?;
-        let minute = it.next().unwrap_or("0").parse().ok()?;
-        let sec = it.next().unwrap_or("0");
-        let (s, frac) = sec.split_once('.').unwrap_or((sec, ""));
-        let micro = format!("{frac:0<6}").get(..6)?.parse().ok()?;
-        Some(Time {
-            hour,
-            minute,
-            second: s.parse().ok()?,
-            micro,
-        })
-    };
-    match (date, time) {
-        (Some(d), t) => {
-            let mut it = d.split('-');
-            let (y, m, dd) = (
-                it.next()?.parse().ok()?,
-                it.next()?.parse().ok()?,
-                it.next()?.parse().ok()?,
-            );
-            // A Python date is not a midnight datetime: pandas keeps it
-            // as an object, even when the entire column contains dates.
-            let Some(t) = t else {
-                return Some(Cell::Date {
-                    year: y,
-                    month: m,
-                    day: dd,
-                });
-            };
-            let time = parse_time(t)?;
-            Some(Cell::DateTime(DateTime {
-                year: y,
-                month: m,
-                day: dd,
-                time,
-            }))
-        }
-        (None, Some(t)) => parse_time(t).map(Cell::Time),
-        (None, None) => None,
-    }
-}
-
-#[test]
-fn iso_date_stays_a_date_in_a_mixed_column() {
-    let html = crate::sheet::frame::to_html(&[
-        vec![Cell::Str("Due".into())],
-        vec![from_iso8601("2026-02-01").unwrap()],
-        vec![from_iso8601("2026-02-02T12:30:00").unwrap()],
-        vec![Cell::Str("Pending".into())],
-    ]);
-    assert!(html.contains("<td>2026-02-01</td>"));
-    assert!(html.contains("<td>2026-02-02 12:30:00</td>"));
-}
-
-#[test]
-fn iso_date_column_has_object_missing_values() {
-    let html = crate::sheet::frame::to_html(&[
-        vec![from_iso8601("2026-01-01").unwrap()],
-        vec![from_iso8601("2026-02-01").unwrap()],
-        vec![Cell::Empty],
-    ]);
-    assert!(html.contains("<th>2026-01-01</th>"));
-    assert!(html.contains("<td>NaN</td>"));
-}
-
-#[test]
-fn iso_date_explicit_midnight_still_has_datetime_semantics() {
-    let html = crate::sheet::frame::to_html(&[
-        vec![Cell::Str("Recorded".into())],
-        vec![from_iso8601("2026-02-01T00:00:00").unwrap()],
-        vec![Cell::Empty],
-    ]);
-    assert!(html.contains("<td>2026-02-01</td>"));
-    assert!(html.contains("<td>NaT</td>"));
 }
 
 /// Column number (1-based) of an A1 reference.

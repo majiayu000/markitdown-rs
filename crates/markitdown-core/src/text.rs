@@ -112,6 +112,9 @@ fn decode_with(bytes: &[u8], encoding: &str, lossy: bool) -> Option<String> {
                 })
                 .collect(),
         ),
+        "shift-jis" | "shiftjis" | "sjis" | "s-jis" | "csshiftjis" => {
+            decode_shift_jis(bytes, lossy)
+        }
         "cp1252" | "windows-1252" => bytes
             .iter()
             .map(|&b| match b {
@@ -160,6 +163,59 @@ fn decode_with(bytes: &[u8], encoding: &str, lossy: bool) -> Option<String> {
             }
         }
     }
+}
+
+/// encoding_rs follows the Windows-compatible WHATWG Shift_JIS table.
+/// Correct only the six standard JIS X 0208 byte pairs that differ.
+/// In particular CP932 extensions EE F9 and FA 54 also decode to U+FFE2,
+/// so replacing decoded characters globally would change unrelated bytes.
+fn decode_shift_jis(bytes: &[u8], lossy: bool) -> Option<String> {
+    fn decode_chunk(chunk: &[u8], lossy: bool) -> Option<std::borrow::Cow<'_, str>> {
+        if lossy {
+            Some(encoding_rs::SHIFT_JIS.decode_without_bom_handling(chunk).0)
+        } else {
+            encoding_rs::SHIFT_JIS.decode_without_bom_handling_and_without_replacement(chunk)
+        }
+    }
+
+    let mut out = String::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        let lead = bytes[i];
+        if matches!(lead, 0x81..=0x9f | 0xe0..=0xfc) {
+            let replacement = if lead == 0x81 {
+                match bytes[i + 1] {
+                    0x60 => Some('〜'),
+                    0x61 => Some('‖'),
+                    0x7c => Some('−'),
+                    0x91 => Some('¢'),
+                    0x92 => Some('£'),
+                    0xca => Some('¬'),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some(ch) = replacement {
+                out.push_str(&decode_chunk(&bytes[start..i], lossy)?);
+                out.push(ch);
+                start = i + 2;
+            }
+            // The WHATWG decoder consumes a non-ASCII trail even if it
+            // is malformed. An invalid ASCII trail can be reprocessed,
+            // but can never start a multibyte pair. Leave all untouched
+            // chunks to encoding_rs, including errors and replacements.
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    if start == 0 {
+        return Some(decode_chunk(bytes, lossy)?.into_owned());
+    }
+    out.push_str(&decode_chunk(&bytes[start..], lossy)?);
+    Some(out)
 }
 
 /// Bytes CPython's Windows code pages leave undefined (the WHATWG tables
@@ -419,4 +475,44 @@ pub fn decode_detected(bytes: &[u8]) -> String {
         detect(bytes)
     };
     decode(bytes, &enc).unwrap_or_else(|| String::from_utf8_lossy(bytes).replace('\u{fffd}', ""))
+}
+
+#[cfg(test)]
+mod shift_jis_tests {
+    use super::{decode, decode_lossy};
+
+    #[test]
+    fn strict_and_lossy_keep_non_target_bytes_and_existing_errors() {
+        for unmodified in [
+            &b"\x82\x81\x60"[..],
+            b"\xee\xf9\xfa\x54",
+            b"\x81\x20",
+            b"\x81\xfd",
+            b"\x81\x7f",
+            b"\x81",
+        ] {
+            assert_eq!(decode(unmodified, "shift_jis"), decode(unmodified, "cp932"));
+            let before = decode_lossy(unmodified, "cp932").unwrap();
+            assert_eq!(decode_lossy(unmodified, "shift_jis").unwrap(), before);
+            let mut with_pair = b"\x81\x60".to_vec();
+            with_pair.extend_from_slice(unmodified);
+            assert_eq!(
+                decode_lossy(&with_pair, "shift_jis").unwrap(),
+                format!("〜{before}")
+            );
+            assert_eq!(
+                decode(&with_pair, "shift_jis"),
+                decode(unmodified, "cp932").map(|s| format!("〜{s}"))
+            );
+        }
+        for bad_prefix in [b"\x81\x20", b"\x81\xfd", b"\x81\x7f"] {
+            let mut bytes = bad_prefix.to_vec();
+            bytes.extend(b"\x81\x60");
+            assert_eq!(decode(&bytes, "shift_jis"), None);
+            assert_eq!(
+                decode_lossy(&bytes, "shift_jis").unwrap(),
+                format!("{}〜", decode_lossy(bad_prefix, "cp932").unwrap())
+            );
+        }
+    }
 }

@@ -90,7 +90,15 @@ fn infer(values: &[&Cell]) -> Column {
         all_bool &= matches!(v, Cell::Bool(_));
         nums.push(n);
     }
-    if numeric && !seen_big {
+    // A homogeneous nonnegative integer column can use pandas' uint64
+    // dtype above i64::MAX. Keep the exact value instead of falling back to
+    // its original text or rounding through a float. Signed, missing,
+    // fractional and out-of-range values keep the existing fallback.
+    let fits_unsigned = seen_big
+        && nums
+            .iter()
+            .all(|n| matches!(n, Some(Num::Int(i)) if (0..=u64::MAX as i128).contains(i)));
+    if numeric && (!seen_big || fits_unsigned) {
         if seen_null || seen_float {
             return Column::Float(
                 nums.into_iter()
@@ -422,6 +430,41 @@ fn format_column(col: &Column) -> Vec<String> {
         }
         Column::Object(v) => v.iter().map(format_object).collect(),
     }
+}
+
+#[test]
+fn unsigned_integer_columns_preserve_full_precision_and_normalize_text() {
+    // Pinned pandas read_excel infers uint64 here, not float or object.
+    let values = [
+        Cell::Str("09223372036854775808".into()),
+        Cell::Str("18446744073709551615".into()),
+        Cell::Str("+01".into()),
+        Cell::Bool(true),
+    ];
+    assert_eq!(
+        format_column(&infer(&values.iter().collect::<Vec<_>>())),
+        ["9223372036854775808", "18446744073709551615", "1", "1"]
+    );
+}
+
+#[test]
+fn unsigned_inference_does_not_coerce_mixed_signed_or_text_columns() {
+    let values = [
+        Cell::Str("09223372036854775808".into()),
+        Cell::Str("-01".into()),
+    ];
+    assert_eq!(
+        format_column(&infer(&values.iter().collect::<Vec<_>>())),
+        ["09223372036854775808", "-01"]
+    );
+    let values = [
+        Cell::Str("09223372036854775808".into()),
+        Cell::Str("Pending".into()),
+    ];
+    assert_eq!(
+        format_column(&infer(&values.iter().collect::<Vec<_>>())),
+        ["09223372036854775808", "Pending"]
+    );
 }
 
 #[test]

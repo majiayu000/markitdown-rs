@@ -320,7 +320,10 @@ fn bomless_unicode_by_content(bytes: &[u8]) -> Option<&'static str> {
             n += 1;
             common += usize::from(is_common(c));
         }
-        (n > 0).then(|| common as f64 / n as f64)
+        if n == 0 {
+            return None;
+        }
+        Some(common as f64 / n as f64)
     };
     let pick = |names: [&'static str; 2]| {
         names

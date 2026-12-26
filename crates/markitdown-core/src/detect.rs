@@ -208,19 +208,19 @@ fn classify_text(text: &str) -> Sniff {
         return sniff("application/json", &["json"], true);
     }
     let lower: String = t.chars().take(1024).collect::<String>().to_lowercase();
+    // Recognize valid feed roots whether or not their payload includes HTML.
+    // Prefixes and leading XML comments otherwise leave a stream classified as plain text.
+    if t.starts_with('<')
+        && (lower.contains("<rss") || lower.contains("<feed") || lower.contains(":feed"))
+        && crate::rss::has_feed_prefix(t)
+    {
+        return sniff("text/xml", &["xml"], true);
+    }
     if lower.starts_with("<!doctype html")
         || lower.starts_with("<html")
         || lower.contains("<head")
         || lower.contains("<body")
     {
-        // Embedded markup in RSS descriptions and Atom content is not
-        // the outer document. Keep the usual HTML path cheap.
-        if t.starts_with('<')
-            && (lower.contains("<rss") || lower.contains("<feed") || lower.contains(":feed"))
-            && crate::rss::has_feed_prefix(t)
-        {
-            return sniff("text/xml", &["xml"], true);
-        }
         return sniff("text/html", &["html", "htm", "xhtml", "xht"], true);
     }
     if lower.starts_with("<?xml") || lower.starts_with("<rss") || lower.starts_with("<feed") {

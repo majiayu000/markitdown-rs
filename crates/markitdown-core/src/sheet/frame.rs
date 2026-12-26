@@ -92,13 +92,25 @@ fn infer(values: &[&Cell]) -> Column {
     }
     // A homogeneous nonnegative integer column can use pandas' uint64
     // dtype above i64::MAX. Keep the exact value instead of falling back to
-    // its original text or rounding through a float. Signed, missing,
-    // fractional and out-of-range values keep the existing fallback.
+    // its original text or rounding through a float.
     let fits_unsigned = seen_big
         && nums
             .iter()
             .all(|n| matches!(n, Some(Num::Int(i)) if (0..=u64::MAX as i128).contains(i)));
-    if numeric && (!seen_big || fits_unsigned) {
+    // A genuinely fractional column with otherwise nonnegative integers
+    // (including those beyond u64) can be float64. Falling back to object
+    // formatting rounds small nonzero measurements to 0.0. Keep the object
+    // fallback when a negative integer or missing cell conflicts with a
+    // large unsigned integer.
+    let mixed_float = seen_big
+        && seen_float
+        && !seen_null
+        && nums.iter().all(|n| match n {
+            Some(Num::Int(i)) => *i >= 0,
+            Some(Num::Float(_)) => true,
+            None => false,
+        });
+    if numeric && (!seen_big || fits_unsigned || mixed_float) {
         if seen_null || seen_float {
             return Column::Float(
                 nums.into_iter()

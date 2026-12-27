@@ -44,6 +44,26 @@ const CP1252_HIGH: [Option<char>; 32] = {
     ]
 };
 
+/// IBM code page 850 (CPython's CP850 codec). ASCII bytes are unchanged;
+/// every high byte maps to exactly one scalar, with no undefined entries.
+const CP850_HIGH: [char; 128] = [
+    '\u{c7}', '\u{fc}', '\u{e9}', '\u{e2}', '\u{e4}', '\u{e0}', '\u{e5}', '\u{e7}', '\u{ea}',
+    '\u{eb}', '\u{e8}', '\u{ef}', '\u{ee}', '\u{ec}', '\u{c4}', '\u{c5}', '\u{c9}', '\u{e6}',
+    '\u{c6}', '\u{f4}', '\u{f6}', '\u{f2}', '\u{fb}', '\u{f9}', '\u{ff}', '\u{d6}', '\u{dc}',
+    '\u{f8}', '\u{a3}', '\u{d8}', '\u{d7}', '\u{192}', '\u{e1}', '\u{ed}', '\u{f3}', '\u{fa}',
+    '\u{f1}', '\u{d1}', '\u{aa}', '\u{ba}', '\u{bf}', '\u{ae}', '\u{ac}', '\u{bd}', '\u{bc}',
+    '\u{a1}', '\u{ab}', '\u{bb}', '\u{2591}', '\u{2592}', '\u{2593}', '\u{2502}', '\u{2524}',
+    '\u{c1}', '\u{c2}', '\u{c0}', '\u{a9}', '\u{2563}', '\u{2551}', '\u{2557}', '\u{255d}',
+    '\u{a2}', '\u{a5}', '\u{2510}', '\u{2514}', '\u{2534}', '\u{252c}', '\u{251c}', '\u{2500}',
+    '\u{253c}', '\u{e3}', '\u{c3}', '\u{255a}', '\u{2554}', '\u{2569}', '\u{2566}', '\u{2560}',
+    '\u{2550}', '\u{256c}', '\u{a4}', '\u{f0}', '\u{d0}', '\u{ca}', '\u{cb}', '\u{c8}', '\u{131}',
+    '\u{cd}', '\u{ce}', '\u{cf}', '\u{2518}', '\u{250c}', '\u{2588}', '\u{2584}', '\u{a6}',
+    '\u{cc}', '\u{2580}', '\u{d3}', '\u{df}', '\u{d4}', '\u{d2}', '\u{f5}', '\u{d5}', '\u{b5}',
+    '\u{fe}', '\u{de}', '\u{da}', '\u{db}', '\u{d9}', '\u{fd}', '\u{dd}', '\u{af}', '\u{b4}',
+    '\u{ad}', '\u{b1}', '\u{2017}', '\u{be}', '\u{b6}', '\u{a7}', '\u{f7}', '\u{b8}', '\u{b0}',
+    '\u{a8}', '\u{b7}', '\u{b9}', '\u{b3}', '\u{b2}', '\u{25a0}', '\u{a0}',
+];
+
 fn normalize(label: &str) -> String {
     label.trim().to_ascii_lowercase().replace('_', "-")
 }
@@ -109,6 +129,18 @@ fn decode_with(bytes: &[u8], encoding: &str, lossy: bool) -> Option<String> {
                     0xfd => 'ı',
                     0xfe => 'ş',
                     _ => b as char,
+                })
+                .collect(),
+        ),
+        "cp850" | "850" | "ibm850" | "cspc850multilingual" => Some(
+            bytes
+                .iter()
+                .map(|&b| {
+                    if b < 0x80 {
+                        b as char
+                    } else {
+                        CP850_HIGH[(b - 0x80) as usize]
+                    }
                 })
                 .collect(),
         ),
@@ -517,5 +549,42 @@ mod shift_jis_tests {
                 format!("{}〜", decode_lossy(bad_prefix, "cp932").unwrap())
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod cp850_tests {
+    use super::{decode, decode_lossy};
+
+    #[test]
+    fn cp850_matches_python_for_all_bytes_and_aliases() {
+        let input: Vec<u8> = (0..=255).collect();
+        let expected = (0..=127)
+            .map(char::from)
+            .chain("ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜø£Ø×ƒáíóúñÑªº¿®¬½¼¡«»░▒▓│┤ÁÂÀ©╣║╗╝¢¥┐└┴┬├─┼ãÃ╚╔╩╦╠═╬¤ðÐÊËÈıÍÎÏ┘┌█▄¦Ì▀ÓßÔÒõÕµþÞÚÛÙýÝ¯´\u{ad}±‗¾¶§÷¸°¨·¹³²■\u{a0}".chars())
+            .collect::<String>();
+        for label in ["cp850", "850", "ibm850", "CP850", "cspc850multilingual"] {
+            assert_eq!(
+                decode(&input, label).as_deref(),
+                Some(expected.as_str()),
+                "{label}"
+            );
+            assert_eq!(
+                decode_lossy(&input, label).as_deref(),
+                Some(expected.as_str()),
+                "{label}"
+            );
+            assert_eq!(decode(b"", label).as_deref(), Some(""));
+        }
+    }
+
+    #[test]
+    fn cp850_is_not_utf8_or_cp858() {
+        assert_eq!(decode(b"\xc3\x82", "cp850").as_deref(), Some("├é"));
+        assert_eq!(decode(b"\xc3\x82", "utf-8").as_deref(), Some("Â"));
+        assert_eq!(decode(b"\xd5", "cp850").as_deref(), Some("ı"));
+        // CP858 differs at D5 (Euro); leave its unsupported status unchanged.
+        assert_eq!(decode(b"\xd5", "cp858"), None);
+        assert_eq!(decode_lossy(b"\xd5", "cp858"), None);
     }
 }

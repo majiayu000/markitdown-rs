@@ -13,7 +13,16 @@ fn parse(bytes: &[u8]) -> Result<Element, Error> {
         normalize_after_unescape: false,
         raw_names: true,
     };
-    xml::parse(bytes, &opts)
+    // EPUB package and container XML may be UTF-16 with a byte order mark.
+    // The shared XML tree reader consumes UTF-8; decode here only so other
+    // converters and the chapter HTML path retain their existing behavior.
+    if bytes.starts_with(b"\xFF\xFE") || bytes.starts_with(b"\xFE\xFF") {
+        let decoded = crate::text::decode(bytes, "utf-16")
+            .ok_or_else(|| Error::Xml("invalid UTF-16 XML".into()))?;
+        xml::parse(decoded.as_bytes(), &opts)
+    } else {
+        xml::parse(bytes, &opts)
+    }
 }
 
 /// minidom `getElementsByTagName`: descendants (and self) by qualified name.

@@ -568,7 +568,7 @@ def test_guard(tmp_path, monkeypatch, capsys):
     guard.warn()
     warning = capsys.readouterr().err
     assert "pip install --no-deps markitdown-ocr" not in warning
-    assert "markitdown-ocr 0.1.3 does not load with markitdown-rs 0.2.4" in warning
+    assert "markitdown-ocr 0.1.3 does not load with markitdown-rs 0.2.5" in warning
     assert "separate environment" in warning
     assert "`--no-deps`" in warning
     guard._checked = False

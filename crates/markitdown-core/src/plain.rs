@@ -276,12 +276,13 @@ pub fn ipynb_accepts(data: &[u8], info: &StreamInfo) -> bool {
     if ext == ".ipynb" {
         return true;
     }
-    if info
-        .mimetype
-        .as_deref()
-        .unwrap_or_default()
-        .to_lowercase()
-        .starts_with("application/json")
+    let mimetype = info.mimetype.as_deref().unwrap_or_default().to_lowercase();
+    // Standard Jupyter notebook media type, optionally with MIME parameters.
+    if mimetype.starts_with("application/json")
+        || mimetype
+            .split(';')
+            .next()
+            .is_some_and(|m| m.trim() == "application/x-ipynb+json")
     {
         return text::decode(data, info.charset.as_deref().unwrap_or("utf-8"))
             .is_some_and(|s| s.contains("nbformat") && s.contains("nbformat_minor"));

@@ -61,30 +61,40 @@ pub fn normalize_output(s: String) -> String {
 
 /// `str.splitlines()`
 pub fn splitlines(s: &str) -> Vec<&str> {
-    let mut out = Vec::new();
+    splitlines_iter(s).collect()
+}
+
+/// Iterate Python line boundaries without storing borrowed slices.
+pub fn splitlines_iter(s: &str) -> impl Iterator<Item = &str> {
     let mut start = 0;
     let mut it = s.char_indices().peekable();
-    while let Some((i, c)) = it.next() {
-        let end = match c {
-            '\r' => {
-                if let Some(&(_, '\n')) = it.peek() {
-                    it.next();
-                    i + 2
-                } else {
-                    i + 1
+    std::iter::from_fn(move || {
+        while let Some((i, c)) = it.next() {
+            let end = match c {
+                '\r' => {
+                    if let Some(&(_, '\n')) = it.peek() {
+                        it.next();
+                        i + 2
+                    } else {
+                        i + 1
+                    }
                 }
-            }
-            '\n' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}'
-            | '\u{2029}' => i + c.len_utf8(),
-            _ => continue,
-        };
-        out.push(&s[start..i]);
-        start = end;
-    }
-    if start < s.len() {
-        out.push(&s[start..]);
-    }
-    out
+                '\n' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}'
+                | '\u{2029}' => i + c.len_utf8(),
+                _ => continue,
+            };
+            let line = &s[start..i];
+            start = end;
+            return Some(line);
+        }
+        if start < s.len() {
+            let line = &s[start..];
+            start = s.len();
+            Some(line)
+        } else {
+            None
+        }
+    })
 }
 
 /// `textwrap.dedent()`

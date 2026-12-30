@@ -355,12 +355,19 @@ impl Ctx<'_> {
         } else {
             self.data(e, tag, ContentKind::Text)
         }?;
-        let parts: Vec<&str> = pystr::splitlines(&value)
-            .into_iter()
+        let mut parts = pystr::splitlines_iter(&value)
             .map(pystr::strip)
-            .filter(|p| !p.is_empty())
-            .collect();
-        (!parts.is_empty()).then(|| parts.join(" "))
+            .filter(|p| !p.is_empty());
+        let first = parts.next()?;
+        // Flattened text cannot be longer than the original: replaced line
+        // boundaries contain at least one byte, and trimming only removes bytes.
+        let mut out = String::with_capacity(value.len());
+        out.push_str(first);
+        for part in parts {
+            out.push(' ');
+            out.push_str(part);
+        }
+        Some(out)
     }
 
     /// `_get_field_base_url`: apply xml:base from the root to the field.

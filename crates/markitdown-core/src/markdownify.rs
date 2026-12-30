@@ -362,14 +362,26 @@ impl Converter<'_> {
             return text.to_string();
         }
         let title = self.dom.attr(id, "title").filter(|t| !t.is_empty());
-        let mut href = self.dom.attr(id, "href").unwrap_or_default().to_string();
-        if !href.is_empty() {
-            match pyurl::requote(&href) {
-                Some(h) => href = h,
+        let href = self.dom.attr(id, "href").unwrap_or_default();
+        let rewritten;
+        let href = if href.is_empty() {
+            href
+        } else {
+            rewritten = match pyurl::requote(href) {
+                Some(h) => h,
                 None => return format!("{prefix}{text}{suffix}"),
+            };
+            &rewritten
+        };
+        // Keep the exact markdownify comparison without copying labels that
+        // have no escaped underscores, and skip it when a title is present.
+        if title.is_none()
+            && if text.contains(r"\_") {
+                text.replace(r"\_", "_") == href
+            } else {
+                text == href
             }
-        }
-        if text.replace(r"\_", "_") == href && title.is_none() {
+        {
             return format!("<{href}>");
         }
         if href.is_empty() {

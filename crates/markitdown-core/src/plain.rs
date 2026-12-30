@@ -313,16 +313,31 @@ pub fn convert_ipynb(data: &[u8], charset: Option<&str>) -> Result<Document, Err
             .get("cell_type")
             .and_then(|t| t.as_str())
             .unwrap_or_default();
-        // Borrow source fragments from the parsed JSON instead of allocating
-        // one String per line, then another for each fenced cell.
-        let mut joined = String::new();
-        let source = match cell.get("source") {
-            None => "",
-            Some(serde_json::Value::String(s)) => s.as_str(),
+        let fences = match cell_type {
+            "markdown" => Some(("", "")),
+            "code" => Some(("```python\n", "\n```")),
+            "raw" => Some(("```\n", "\n```")),
+            _ => None,
+        };
+        if let Some((open, _)) = fences {
+            markdown.push_str(separator);
+            markdown.push_str(open);
+        }
+        // Append each validated fragment directly to the output. Unknown
+        // cell types still validate their source, but produce no output.
+        match cell.get("source") {
+            None => {}
+            Some(serde_json::Value::String(s)) => {
+                if fences.is_some() {
+                    markdown.push_str(s);
+                }
+            }
             Some(serde_json::Value::Array(lines)) => {
                 for line in lines {
                     let line = line.as_str().ok_or_else(bad)?;
-                    joined.push_str(line);
+                    if fences.is_some() {
+                        markdown.push_str(line);
+                    }
                     // Only array elements can be heading lines: the Python
                     // converter iterates a string source character by character.
                     if cell_type == "markdown"
@@ -332,19 +347,10 @@ pub fn convert_ipynb(data: &[u8], charset: Option<&str>) -> Result<Document, Err
                         title = Some(crate::pystr::strip(heading).to_string());
                     }
                 }
-                &joined
             }
             Some(_) => return Err(bad()),
-        };
-        let (open, close) = match cell_type {
-            "markdown" => ("", ""),
-            "code" => ("```python\n", "\n```"),
-            "raw" => ("```\n", "\n```"),
-            _ => continue,
-        };
-        markdown.push_str(separator);
-        markdown.push_str(open);
-        markdown.push_str(source);
+        }
+        let Some((_, close)) = fences else { continue };
         markdown.push_str(close);
         separator = "\n\n";
     }

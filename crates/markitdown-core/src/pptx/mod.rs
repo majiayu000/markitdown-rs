@@ -280,6 +280,17 @@ struct Slide<'a> {
     title: Option<&'a Element>,
 }
 
+// Keep the accumulated slides in the same allocation. After the first
+// slide header the leading trim is empty, so trimming later slides only
+// removes their trailing whitespace.
+fn strip_output(md: &mut String) {
+    md.truncate(pystr::rstrip(md).len());
+    let leading = md.len() - md.trim_start_matches(pystr::is_space).len();
+    if leading != 0 {
+        md.drain(..leading);
+    }
+}
+
 pub fn convert(data: &[u8], opts: &Options) -> Result<String, Error> {
     let mut pkg = Package {
         zip: Archive::new(data)?,
@@ -400,7 +411,7 @@ pub fn convert(data: &[u8], opts: &Options) -> Result<String, Error> {
         for shape in sorted(shape_elems(tree), |s| slide.layout.offset(s)) {
             ctx.shape_content(shape, &mut md)?;
         }
-        md = pystr::strip(&md).to_string();
+        strip_output(&mut md);
         if notes.is_some() {
             let body = get(&notes)
                 .and_then(sp_tree)
@@ -411,11 +422,11 @@ pub fn convert(data: &[u8], opts: &Options) -> Result<String, Error> {
             if !pystr::strip(&text).is_empty() {
                 md.push_str("\n\n### Notes:\n");
                 md.push_str(&text);
-                md = pystr::strip(&md).to_string();
+                strip_output(&mut md);
             }
         }
     }
-    Ok(pystr::strip(&md).to_string())
+    Ok(md)
 }
 
 /// Stable sort by (top, left), missing values first.

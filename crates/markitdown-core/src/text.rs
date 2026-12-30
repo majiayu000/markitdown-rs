@@ -2,6 +2,7 @@
 //! and charset detection standing in for charset_normalizer.
 
 use encoding_rs::Encoding;
+use std::borrow::Cow;
 
 /// Python's cp1252 table for 0x80..=0x9f; None marks bytes the codec rejects.
 const CP1252_HIGH: [Option<char>; 32] = {
@@ -64,8 +65,20 @@ const CP850_HIGH: [char; 128] = [
     '\u{a8}', '\u{b7}', '\u{b9}', '\u{b3}', '\u{b2}', '\u{25a0}', '\u{a0}',
 ];
 
-fn normalize(label: &str) -> String {
-    label.trim().to_ascii_lowercase().replace('_', "-")
+fn normalize(label: &str) -> Cow<'_, str> {
+    let label = label.trim();
+    if !label.bytes().any(|b| b.is_ascii_uppercase() || b == b'_') {
+        return Cow::Borrowed(label);
+    }
+    let mut normalized = String::with_capacity(label.len());
+    normalized.extend(label.chars().map(|c| {
+        if c == '_' {
+            '-'
+        } else {
+            c.to_ascii_lowercase()
+        }
+    }));
+    Cow::Owned(normalized)
 }
 
 /// `bytes.decode(encoding)` (strict). None when the bytes do not decode or
@@ -81,7 +94,7 @@ pub fn decode_lossy(bytes: &[u8], encoding: &str) -> Option<String> {
 
 fn decode_with(bytes: &[u8], encoding: &str, lossy: bool) -> Option<String> {
     let label = normalize(encoding);
-    match label.as_str() {
+    match label.as_ref() {
         "utf-8" | "utf8" | "u8" | "utf" | "utf-8-sig" => {
             // Python's utf-8-sig removes one initial signature, not embedded
             // or repeated U+FEFF characters. Plain utf-8 retains it.

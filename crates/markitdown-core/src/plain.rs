@@ -244,36 +244,31 @@ fn csv_rows(content: &str) -> Vec<Vec<String>> {
 }
 
 /// `io.StringIO(s, newline="")` iteration: lines end at \n, \r or \r\n.
-fn split_lines_keepends(s: &str) -> Vec<&str> {
+fn split_lines_keepends(s: &str) -> impl Iterator<Item = &str> {
     let b = s.as_bytes();
-    let mut out = Vec::new();
     let mut start = 0;
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'\n' => {
-                out.push(&s[start..=i]);
-                start = i + 1;
-            }
-            b'\r' => {
-                let end = if b.get(i + 1) == Some(&b'\n') {
-                    i + 2
-                } else {
-                    i + 1
-                };
-                out.push(&s[start..end]);
-                start = end;
-                i = end;
-                continue;
-            }
-            _ => {}
+    std::iter::from_fn(move || {
+        if start == b.len() {
+            return None;
         }
-        i += 1;
-    }
-    if start < b.len() {
-        out.push(&s[start..]);
-    }
-    out
+        let mut i = start;
+        while i < b.len() {
+            match b[i] {
+                b'\n' => {
+                    i += 1;
+                    break;
+                }
+                b'\r' => {
+                    i += if b.get(i + 1) == Some(&b'\n') { 2 } else { 1 };
+                    break;
+                }
+                _ => i += 1,
+            }
+        }
+        let line = &s[start..i];
+        start = i;
+        Some(line)
+    })
 }
 
 pub fn ipynb_accepts(data: &[u8], info: &StreamInfo) -> bool {

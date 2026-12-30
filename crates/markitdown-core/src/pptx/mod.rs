@@ -583,6 +583,11 @@ impl Ctx<'_, '_> {
                 }
                 in_ws = true;
             } else {
+                // A literal backslash must not escape the closing Markdown
+                // bracket (or consume the next literal backslash).
+                if c == '\\' {
+                    squeezed.push('\\');
+                }
                 squeezed.push(c);
                 in_ws = false;
             }

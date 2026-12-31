@@ -65,11 +65,13 @@ impl Time {
 
     /// `str(datetime.time)`
     pub fn py_str(&self) -> String {
-        let base = format!("{:02}:{:02}:{:02}", self.hour, self.minute, self.second);
         if self.micro == 0 {
-            base
+            format!("{:02}:{:02}:{:02}", self.hour, self.minute, self.second)
         } else {
-            format!("{base}.{:06}", self.micro)
+            format!(
+                "{:02}:{:02}:{:02}.{:06}",
+                self.hour, self.minute, self.second, self.micro
+            )
         }
     }
 }

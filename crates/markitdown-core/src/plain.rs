@@ -2,6 +2,9 @@
 //! CsvConverter and IpynbConverter.
 
 use crate::{Document, Error, StreamInfo, text};
+use std::borrow::Cow;
+
+type Row<'a> = Vec<Cow<'a, str>>;
 
 /// Decode with the stream charset (strict), else detect it.
 fn decode(data: &[u8], charset: Option<&str>) -> Result<String, Error> {
@@ -76,7 +79,7 @@ fn push_cell(out: &mut String, cell: &str) {
     }
 }
 
-fn trim_outer_blank_rows(rows: &mut Vec<Vec<String>>) {
+fn trim_outer_blank_rows(rows: &mut Vec<Row<'_>>) {
     let Some(header) = rows.iter().position(|r| !r.is_empty()) else {
         rows.clear();
         return;
@@ -117,7 +120,7 @@ pub(super) fn looks_like_quoted_csv(sample: &str) -> bool {
 }
 
 /// `list(csv.reader(io.StringIO(content, newline="")))`, excel dialect.
-fn csv_rows(content: &str) -> Vec<Vec<String>> {
+fn csv_rows(content: &str) -> Vec<Row<'_>> {
     #[derive(PartialEq, Clone, Copy)]
     enum S {
         StartRecord,
@@ -128,19 +131,19 @@ fn csv_rows(content: &str) -> Vec<Vec<String>> {
         EatCrnl,
     }
     let mut rows = Vec::new();
-    let mut fields: Vec<String> = Vec::new();
+    let mut fields: Row<'_> = Vec::new();
     let mut field = String::new();
     let mut field_len = 0usize;
     let mut state = S::StartRecord;
     // None stands for the end-of-line sentinel fed after each line
     let process = |c: Option<char>,
                    state: &mut S,
-                   fields: &mut Vec<String>,
+                   fields: &mut Row<'_>,
                    field: &mut String,
                    field_len: &mut usize| {
         let nl = matches!(c, Some('\n' | '\r'));
-        let save = |fields: &mut Vec<String>, field: &mut String, field_len: &mut usize| {
-            fields.push(std::mem::take(field));
+        let save = |fields: &mut Row<'_>, field: &mut String, field_len: &mut usize| {
+            fields.push(Cow::Owned(std::mem::take(field)));
             *field_len = 0;
         };
         if *state == S::StartRecord {
@@ -227,6 +230,18 @@ fn csv_rows(content: &str) -> Vec<Vec<String>> {
         }
     };
     for line in split_lines_keepends(content) {
+        // Only at a record boundary can we rule out embedded commas and
+        // newlines by looking at a single physical line. Borrow those cells
+        // from the decoded input, keeping a blank record distinct from ",".
+        if state == S::StartRecord && !line.contains('"') {
+            let record = line.trim_end_matches(['\r', '\n']);
+            rows.push(if record.is_empty() {
+                Vec::new()
+            } else {
+                record.split(',').map(Cow::Borrowed).collect()
+            });
+            continue;
+        }
         for c in line.chars() {
             process(Some(c), &mut state, &mut fields, &mut field, &mut field_len);
         }
@@ -237,7 +252,7 @@ fn csv_rows(content: &str) -> Vec<Vec<String>> {
     }
     // end of input inside a record (quoted field or partial line)
     if field_len != 0 || state == S::InQuoted {
-        fields.push(field);
+        fields.push(Cow::Owned(field));
         rows.push(fields);
     }
     rows

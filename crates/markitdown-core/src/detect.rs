@@ -211,7 +211,7 @@ fn identify_ole(data: &[u8]) -> Option<Sniff> {
 }
 
 fn identify_text(data: &[u8]) -> Option<Sniff> {
-    let head = &data[..data.len().min(65536)];
+    let head = crate::convert::charset_sample(data);
     // UTF-16 with a byte order mark is text in that encoding
     let utf16 = match head {
         [0xff, 0xfe, a, b, ..] if (*a, *b) != (0, 0) => Some(encoding_rs::UTF_16LE),

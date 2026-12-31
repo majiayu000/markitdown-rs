@@ -369,7 +369,7 @@ If the warning appears, reinstall just one of the two distributions in a
 clean environment.
 
 **OCR version boundary.** markitdown-ocr 0.1.3 requires APIs from
-Microsoft's markitdown 0.1.10, which markitdown-rs 0.2.4 does not provide.
+Microsoft's markitdown 0.1.10, which markitdown-rs 0.2.5 does not provide.
 The `ocr` extra installs dependencies, not the plugin, and bypassing
 dependency checks does not make it load. To use this OCR release, install
 Microsoft's markitdown 0.1.10 and markitdown-ocr 0.1.3 in a separate

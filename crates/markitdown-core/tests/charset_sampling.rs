@@ -1,6 +1,41 @@
 use markitdown_core::{Options, StreamInfo, convert};
 
 #[test]
+fn csv_without_hints_keeps_utf8_at_and_after_the_sample_boundary() {
+    // A truncated UTF-8 sequence must not make a long CSV look like UTF-16.
+    let header = "name,city\nAlice,";
+    for pos in [65535, 65536, 65538] {
+        let city = "N".repeat(pos - header.len()) + "é";
+        let input = format!("{header}{city}\n");
+        let output = convert(
+            input.as_bytes(),
+            &StreamInfo::default(),
+            &Options::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            format!("| name | city |\n| --- | --- |\n| Alice | {city} |")
+        );
+    }
+}
+
+#[test]
+fn an_ascii_prefix_does_not_relax_explicit_ascii_or_accept_invalid_utf8() {
+    let mut input = b"name,city\nAlice,".to_vec();
+    input.resize(65536, b'N');
+    input.push(0xe9);
+    assert!(convert(&input, &StreamInfo::default(), &Options::default()).is_err());
+    input.pop();
+    input.extend_from_slice("é".as_bytes());
+    let ascii = StreamInfo {
+        charset: Some("ascii".into()),
+        ..StreamInfo::from_path("cities.csv")
+    };
+    assert!(convert(&input, &ascii, &Options::default()).is_err());
+}
+
+#[test]
 fn text_conversion_preserves_utf8_split_at_charset_sample_boundary() {
     for ch in ['é', '€', '😀'] {
         for split in 1..ch.len_utf8() {

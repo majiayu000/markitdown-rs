@@ -60,3 +60,36 @@ fn physical_line_boundaries_keep_csv_record_semantics() {
         );
     }
 }
+
+#[test]
+fn plain_records_do_not_copy_cell_contents() {
+    let value = "x".repeat(128);
+    let raw = format!(
+        "a,b,c,d\n{}",
+        format!("{value},{value},{value},{value}\n").repeat(2048)
+    );
+    let expected = format!(
+        "| a | b | c | d |\n| --- | --- | --- | --- |{}",
+        format!("\n| {value} | {value} | {value} | {value} |").repeat(2048)
+    );
+    assert_eq!(csv(&raw), expected);
+    BYTES.set(Some(0));
+    let actual = csv(&raw);
+    let bytes = BYTES.replace(None).unwrap();
+    assert_eq!(actual, expected);
+    eprintln!("plain records requested bytes: {bytes}");
+    // Decoding, row descriptors and the growing Markdown buffer fit within
+    // this budget. Repeatedly growing a String per cell does not.
+    assert!(bytes < 5 * raw.len(), "{bytes}");
+}
+
+#[test]
+fn quote_free_lines_inside_a_quoted_field_are_not_records() {
+    for sep in ["\n", "\r", "\r\n"] {
+        let raw = format!("a,b,c{sep},北,{sep}1,\"x{sep}a,b{sep}{sep}y\",2{sep} ,|,");
+        assert_eq!(
+            csv(&raw),
+            "| a | b | c |\n| --- | --- | --- |\n|  | 北 |  |\n| 1 | x a,b  y | 2 |\n|   | \\| |  |"
+        );
+    }
+}

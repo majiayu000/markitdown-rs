@@ -536,16 +536,18 @@ impl Converter<'_> {
 
 /// `re_line_with_content.sub`: prefix every non-empty line.
 fn indent_lines(text: &str, indent: &str) -> String {
-    text.split('\n')
-        .map(|l| {
-            if l.is_empty() {
-                String::new()
-            } else {
-                format!("{indent}{l}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    let nonempty = text.split('\n').filter(|line| !line.is_empty()).count();
+    let mut out = String::with_capacity(text.len() + indent.len() * nonempty);
+    for (i, line) in text.split('\n').enumerate() {
+        if i != 0 {
+            out.push('\n');
+        }
+        if !line.is_empty() {
+            out.push_str(indent);
+            out.push_str(line);
+        }
+    }
+    out
 }
 
 /// markdownify's newline collapsing at child boundaries.
@@ -636,6 +638,37 @@ fn inline_markup(text: &str, open: &str, close: &str) -> String {
 #[cfg(test)]
 mod tests {
     use crate::html::convert_string;
+
+    #[test]
+    fn indentation_preserves_empty_lines_and_utf8() {
+        use super::indent_lines;
+        for text in [
+            "",
+            "\n",
+            "\n\n",
+            "a",
+            "a\n",
+            "\na",
+            "a\n\nb",
+            "é☕\n \n中",
+            "a\r\nb",
+        ] {
+            for indent in ["", " ", "    ", "é"] {
+                let expected = text
+                    .split('\n')
+                    .map(|line| {
+                        if line.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{indent}{line}")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert_eq!(indent_lines(text, indent), expected);
+            }
+        }
+    }
 
     #[test]
     fn ordered_lists_count_empty_items_but_not_comments_or_nested_items() {

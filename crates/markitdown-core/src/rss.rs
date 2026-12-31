@@ -5,6 +5,7 @@
 use crate::dom::{Dom, Kind, ROOT};
 use crate::xml::{self, Element, Node, ParseOptions};
 use crate::{Document, Error, StreamInfo, html, markdownify, pystr, pyurl, text};
+use std::borrow::Cow;
 
 const ATOM_NS: &str = "http://www.w3.org/2005/Atom";
 const XHTML_NS: &str = "http://www.w3.org/1999/xhtml";
@@ -363,21 +364,6 @@ impl Ctx<'_> {
         (!parts.is_empty()).then(|| parts.join(" "))
     }
 
-    /// `_get_field_base_url`: apply xml:base from the root to the field.
-    fn base_url(&self, e: &Element, tag: &str) -> String {
-        let mut path = Vec::new();
-        if let Some(field) = child(e, tag) {
-            find_path(self.root, field, &mut path);
-        }
-        let mut base = self.doc_uri.clone();
-        for node in path {
-            if let Some(b) = node.attr("xml:base") {
-                base = pyurl::urljoin(&base, b).unwrap_or_else(|_| b.to_string());
-            }
-        }
-        base
-    }
-
     fn parse_content(&self, content: &str, base: &str) -> String {
         let mut dom = html::parser::parse(content);
         resolve_links(&mut dom, base);
@@ -405,6 +391,8 @@ impl Ctx<'_> {
     fn rss(&self) -> Result<Document, Error> {
         let channel = child(self.root, "channel")
             .ok_or_else(|| Error::Conversion("No channel found in RSS feed".into()))?;
+        let root_base = scoped_base(&self.doc_uri, self.root);
+        let channel_base = scoped_base(&root_base, channel);
         let mut md = String::new();
         let channel_title = self.flattened(channel, "title", false);
         if let Some(t) = &channel_title {
@@ -425,9 +413,11 @@ impl Ctx<'_> {
                 md.push_str(&format!("Published on: {p}\n"));
             }
             let mut parts = Vec::new();
+            let mut item_base = None;
             for (value, tag) in [(description, "description"), (content, "content:encoded")] {
                 if let Some(v) = value {
-                    parts.push(self.parse_content(&v, &self.base_url(item, tag)));
+                    let base = item_base.get_or_insert_with(|| scoped_base(&channel_base, item));
+                    parts.push(self.parse_content(&v, &field_base(base, item, tag)));
                 }
             }
             self.body(parts, &mut md);
@@ -440,6 +430,7 @@ impl Ctx<'_> {
 
     fn atom(&self) -> Document {
         let root = self.root;
+        let root_base = scoped_base(&self.doc_uri, root);
         let title = self.flattened(root, "title", true);
         let subtitle = self.flattened(root, "subtitle", true);
         let mut md = title
@@ -461,12 +452,14 @@ impl Ctx<'_> {
                 md.push_str(&format!("Updated on: {u}\n"));
             }
             let mut parts = Vec::new();
+            let mut entry_base = None;
             for ((value, markup), tag) in [(summary, "summary"), (content, "content")] {
                 let Some(v) = value.filter(|v| !v.is_empty()) else {
                     continue;
                 };
                 parts.push(if markup {
-                    self.parse_content(&v, &self.base_url(entry, tag))
+                    let base = entry_base.get_or_insert_with(|| scoped_base(&root_base, entry));
+                    self.parse_content(&v, &field_base(base, entry, tag))
                 } else {
                     v
                 });
@@ -480,19 +473,19 @@ impl Ctx<'_> {
     }
 }
 
-/// Ancestors of `target` from the root down to it, inclusive.
-fn find_path<'a>(e: &'a Element, target: &Element, path: &mut Vec<&'a Element>) -> bool {
-    path.push(e);
-    if std::ptr::eq(e, target) {
-        return true;
+/// Apply a node's XML base to the already-resolved base of its parent.
+fn scoped_base<'a>(parent: &'a str, node: &Element) -> Cow<'a, str> {
+    match node.attr("xml:base") {
+        Some(b) => Cow::Owned(pyurl::urljoin(parent, b).unwrap_or_else(|_| b.to_string())),
+        None => Cow::Borrowed(parent),
     }
-    for c in e.elements() {
-        if find_path(c, target, path) {
-            return true;
-        }
-    }
-    path.pop();
-    false
+}
+
+/// RSS items and Atom entries are direct children of their channel/feed,
+/// and content fields are direct children of those items/entries. Resolve
+/// that known path rather than walking the whole tree for each body field.
+fn field_base<'a>(parent: &'a str, node: &Element, tag: &str) -> Cow<'a, str> {
+    child(node, tag).map_or(Cow::Borrowed(parent), |field| scoped_base(parent, field))
 }
 
 /// `_resolve_content_links`: absolutise a/href and img/src, data-src.

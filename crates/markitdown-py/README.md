@@ -61,7 +61,7 @@ The package warns, when `markitdown` is imported, if both are installed or if
 its `markitdown` module was removed or replaced.
 
 **OCR version boundary.** markitdown-ocr 0.1.3 uses APIs from
-Microsoft's markitdown 0.1.10 that markitdown-rs 0.2.4 does not provide.
+Microsoft's markitdown 0.1.10 that markitdown-rs 0.2.5 does not provide.
 It cannot load with this Rust-backed release even if installed with
 `--no-deps`. To use this OCR release, install Microsoft's markitdown 0.1.10
 and markitdown-ocr 0.1.3 in a separate environment without markitdown-rs.

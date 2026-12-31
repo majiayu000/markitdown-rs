@@ -25,7 +25,7 @@ markitdown, such as markitdown-ocr. To fix it:
 
 For a compatible plugin, install its other requirements separately, then
 install the plugin with `--no-deps`.
-markitdown-ocr 0.1.3 does not load with markitdown-rs 0.2.4.
+markitdown-ocr 0.1.3 does not load with markitdown-rs 0.2.5.
 For that OCR release, use Microsoft's markitdown 0.1.10 and markitdown-ocr
 0.1.3 in a separate environment without markitdown-rs.
 

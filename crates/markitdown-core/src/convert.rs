@@ -99,7 +99,7 @@ fn normalize_charset(c: &str) -> String {
 
 /// Sample 64 KiB, completing a split UTF-8 character with at most three
 /// extra bytes. Leave invalid UTF-8 unchanged for legacy charset detection.
-fn charset_sample(data: &[u8]) -> &[u8] {
+pub(super) fn charset_sample(data: &[u8]) -> &[u8] {
     let sample = &data[..data.len().min(65536)];
     if let Err(error) = std::str::from_utf8(sample)
         && error.error_len().is_none()
@@ -131,7 +131,17 @@ pub fn guesses(data: &[u8], base: &StreamInfo) -> Vec<StreamInfo> {
     let Some(s) = sniffed else {
         return vec![enhanced];
     };
-    let charset = s.is_text.then(|| text::detect(charset_sample(data)));
+    let charset = s.is_text.then(|| {
+        let sample = charset_sample(data);
+        let encoding = text::detect(sample);
+        // An ASCII prefix says nothing about later rows. Keep strict decoding
+        // but allow UTF-8 beyond the sample unless the caller set a charset.
+        if encoding == "ascii" && sample.len() < data.len() && base.charset.is_none() {
+            "utf-8".into()
+        } else {
+            encoding
+        }
+    });
     let guessed_ext = s.extensions.first().map(|e| format!(".{e}"));
     let compatible = base.mimetype.as_deref().is_none_or(|m| m == s.mimetype)
         && base

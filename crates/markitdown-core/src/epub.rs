@@ -158,22 +158,22 @@ pub fn convert(data: &[u8], keep_data_uris: bool) -> Result<Document, Error> {
                 .unwrap_or_else(|| candidates[0].clone())
         })
         .collect();
-    let mut parts = Vec::new();
+    let mut markdown = metadata
+        .into_iter()
+        .filter_map(|(k, v)| v.filter(|v| !v.is_empty()).map(|v| format!("**{k}:** {v}")))
+        .collect::<Vec<_>>()
+        .join("\n");
     for file in spine {
         if let Some(bytes) = zip.read(&file)? {
             let md = html::convert(&bytes, None, keep_data_uris).markdown;
-            parts.push(pystr::strip(&md).to_string());
+            // Preserve the separator for each existing spine member, even
+            // when metadata or the chapter is empty. Append borrowed text
+            // instead of retaining a second copy of every chapter.
+            markdown.push_str("\n\n");
+            markdown.push_str(pystr::strip(&md));
         }
     }
-    let meta: Vec<String> = metadata
-        .into_iter()
-        .filter_map(|(k, v)| v.filter(|v| !v.is_empty()).map(|v| format!("**{k}:** {v}")))
-        .collect();
-    parts.insert(0, meta.join("\n"));
-    Ok(Document {
-        markdown: parts.join("\n\n"),
-        title,
-    })
+    Ok(Document { markdown, title })
 }
 
 #[cfg(test)]

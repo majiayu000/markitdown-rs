@@ -529,13 +529,19 @@ fn duration_column_mixed_with_text_keeps_python_object_format() {
     );
 }
 
-/// `_write_cell`: html-escape, strip, and keep double spaces as &nbsp;.
-fn cell_html(s: &str) -> String {
-    let escaped = s
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    pystr::strip(&escaped).replace("  ", "&nbsp;&nbsp;")
+/// Write directly into the table. Escaping never changes the whitespace
+/// boundaries, so we can strip before expanding entities.
+fn push_cell_html(html: &mut String, s: &str) {
+    let mut chars = pystr::strip(s).chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '&' => html.push_str("&amp;"),
+            '<' => html.push_str("&lt;"),
+            '>' => html.push_str("&gt;"),
+            ' ' if chars.next_if_eq(&' ').is_some() => html.push_str("&nbsp;&nbsp;"),
+            _ => html.push(c),
+        }
+    }
 }
 
 /// PythonParser gives real labels priority over "Unnamed: i" placeholders.
@@ -599,7 +605,9 @@ pub fn to_html(rows: &[Vec<Cell>]) -> String {
         return html;
     };
     for name in column_names(header) {
-        html.push_str(&format!("<th>{}</th>", cell_html(&name)));
+        html.push_str("<th>");
+        push_cell_html(&mut html, &name);
+        html.push_str("</th>");
     }
     html.push_str("</tr></thead><tbody>");
     let body = &rows[1..];
@@ -609,7 +617,9 @@ pub fn to_html(rows: &[Vec<Cell>]) -> String {
     for r in 0..body.len() {
         html.push_str("<tr>");
         for col in &columns {
-            html.push_str(&format!("<td>{}</td>", cell_html(&col[r])));
+            html.push_str("<td>");
+            push_cell_html(&mut html, &col[r]);
+            html.push_str("</td>");
         }
         html.push_str("</tr>");
     }
@@ -652,4 +662,25 @@ mod header_tests {
             ["x", "x.1", "Unnamed: 2"]
         );
     }
+}
+
+#[test]
+fn sheet_html_escapes_once_and_preserves_paired_spaces() {
+    let rows = [
+        vec![Cell::Str("  A & B   C  ".into()), Cell::Str("数量".into())],
+        vec![
+            Cell::Str("\u{2003}<a>&amp;    b   c\u{a0}".into()),
+            Cell::Int(42),
+        ],
+        vec![Cell::Str("  ".into()), Cell::Int(7)],
+    ];
+    assert_eq!(
+        to_html(&rows),
+        concat!(
+            r#"<table border="1" class="dataframe"><thead><tr style="text-align: right;">"#,
+            "<th>A &amp; B&nbsp;&nbsp; C</th><th>数量</th></tr></thead><tbody>",
+            "<tr><td>&lt;a&gt;&amp;amp;&nbsp;&nbsp;&nbsp;&nbsp;b&nbsp;&nbsp; c</td><td>42</td></tr>",
+            "<tr><td></td><td>7</td></tr></tbody></table>"
+        )
+    );
 }

@@ -4,6 +4,7 @@
 
 use super::{Cell, DateTime};
 use crate::pystr;
+use std::borrow::Cow;
 
 /// pandas' default STR_NA_VALUES
 const NA_VALUES: &[&str] = &[
@@ -209,20 +210,20 @@ fn infer(values: &[&Cell]) -> Column {
 
 /// Python equality classes for dict keys: True == 1 == 1.0 and False == 0.
 #[derive(PartialEq, Eq, Hash)]
-enum Key {
+enum Key<'a> {
     Int(i128),
     Float(u64),
-    Str(String),
+    Str(Cow<'a, str>),
     Other(String),
 }
 
-fn key(c: &Cell) -> Key {
+fn key(c: &Cell) -> Key<'_> {
     match c {
         Cell::Int(i) => Key::Int(*i),
         Cell::Bool(b) => Key::Int(*b as i128),
         Cell::Float(f) if f.fract() == 0.0 && f.abs() < 1e38 => Key::Int(*f as i128),
         Cell::Float(f) => Key::Float(f.to_bits()),
-        Cell::Str(s) => Key::Str(s.clone()),
+        Cell::Str(s) => Key::Str(Cow::Borrowed(s)),
         other => Key::Other(format!("{other:?}")),
     }
 }
@@ -231,14 +232,16 @@ fn key(c: &Cell) -> Key {
 /// replaced by the first equal value seen (a `memo` dict), so `True` after
 /// `1` becomes `1` and `1.0` after `1` becomes `1`.
 fn sanitize_objects(values: &[&Cell]) -> Vec<Option<Cell>> {
-    let mut memo: std::collections::HashMap<Key, Cell> = std::collections::HashMap::new();
+    // The source cells outlive this temporary memo. Borrow both string keys
+    // and the first equal cell; only the output cells need owned copies.
+    let mut memo: std::collections::HashMap<Key<'_>, &Cell> = std::collections::HashMap::new();
     values
         .iter()
         .map(|v| {
             if is_na(v) {
                 return None;
             }
-            Some(memo.entry(key(v)).or_insert_with(|| (*v).clone()).clone())
+            Some((*memo.entry(key(v)).or_insert(v)).clone())
         })
         .collect()
 }
@@ -544,7 +547,7 @@ fn column_names(header: &[Cell]) -> Vec<String> {
         .map(|(i, c)| match c {
             Cell::Empty => {
                 let name = format!("Unnamed: {i}");
-                (Key::Str(name.clone()), name)
+                (Key::Str(Cow::Owned(name.clone())), name)
             }
             Cell::NaN => (Key::Other("nan".into()), "nan".into()),
             Cell::Float(f) => (key(c), pystr::float_repr(*f)),
@@ -556,11 +559,11 @@ fn column_names(header: &[Cell]) -> Vec<String> {
     let mut reserved: std::collections::HashSet<String> = keys
         .iter()
         .filter_map(|k| match k {
-            Key::Str(s) => Some(s.clone()),
+            Key::Str(s) => Some(s.to_string()),
             _ => None,
         })
         .collect();
-    let mut counts = std::collections::HashMap::<&Key, usize>::new();
+    let mut counts = std::collections::HashMap::<&Key<'_>, usize>::new();
     let (unnamed, named): (Vec<_>, Vec<_>) =
         (0..header.len()).partition(|&i| matches!(header[i], Cell::Empty));
     for i in named.into_iter().chain(unnamed) {
@@ -570,7 +573,7 @@ fn column_names(header: &[Cell]) -> Vec<String> {
             continue;
         }
         let base = match &keys[i] {
-            Key::Str(s) => s,
+            Key::Str(s) => s.as_ref(),
             _ => &labels[i],
         };
         loop {

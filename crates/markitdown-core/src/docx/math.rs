@@ -402,10 +402,14 @@ fn do_r(el: &Element) -> String {
                 .collect::<String>()
         })
         .unwrap_or_default();
-    let mapped: String = text
-        .chars()
-        .map(|c| t_char(c).map_or_else(|| c.to_string(), str::to_string))
-        .collect();
+    let mut mapped = String::with_capacity(text.len());
+    for c in text.chars() {
+        if let Some(replacement) = t_char(c) {
+            mapped.push_str(replacement);
+        } else {
+            mapped.push(c);
+        }
+    }
     escape_latex(&mapped)
 }
 

@@ -143,7 +143,7 @@ pub fn convert(data: &[u8], info: &StreamInfo, opts: &Options) -> Document {
         keys.iter()
             .find_map(|k| meta.iter().find(|(mk, _)| mk == k).map(|(_, v)| v.as_str()))
     };
-    let mut text = String::new();
+    let mut text = String::from("# YouTube\n");
     let title = get(&["title", "og:title", "name"])
         .unwrap_or_default()
         .to_string();
@@ -170,13 +170,16 @@ pub fn convert(data: &[u8], info: &StreamInfo, opts: &Options) -> Document {
         && let Some(id) = video_id(info.url.as_deref().unwrap_or_default())
         && let Some(transcript) = (hook.0)(&id).filter(|t| !t.is_empty())
     {
-        text += &format!("\n### Transcript\n{transcript}\n");
+        text.reserve("\n### Transcript\n".len() + transcript.len() + 1);
+        text.push_str("\n### Transcript\n");
+        text.push_str(&transcript);
+        text.push('\n');
     }
-    if text.is_empty() {
+    if text == "# YouTube\n" {
         return html::convert(data, info.charset.as_deref(), opts.keep_data_uris);
     }
     Document {
-        markdown: format!("# YouTube\n{text}"),
+        markdown: text,
         title: Some(title),
     }
 }

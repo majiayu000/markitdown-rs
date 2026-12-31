@@ -38,25 +38,27 @@ fn read_stream(ole: &Ole, name: &str) -> Option<Vec<u8>> {
     ole.read_stream(name)
 }
 
-/// PT_LONG values of the top-level property stream, keyed by property id.
-fn long_properties(ole: &Ole) -> Vec<(u32, u32)> {
+/// The message and Internet code pages are the only PT_LONG properties
+/// used by the converter. Retain the last value for each, without indexing
+/// unrelated properties.
+fn codepage_properties(ole: &Ole) -> (Option<u32>, Option<u32>) {
     let Some(data) = read_stream(ole, "__properties_version1.0") else {
-        return Vec::new();
+        return (None, None);
     };
-    let mut out = Vec::new();
+    let mut message = None;
+    let mut internet = None;
     let mut off = 32;
     while off + 16 <= data.len() {
         let tag = u32::from_le_bytes(data[off..off + 4].try_into().unwrap_or_default());
         let value = u32::from_le_bytes(data[off + 8..off + 12].try_into().unwrap_or_default());
-        if tag & 0xFFFF == 0x0003 {
-            match out.iter_mut().find(|(k, _)| *k == tag >> 16) {
-                Some(slot) => *slot = (tag >> 16, value),
-                None => out.push((tag >> 16, value)),
-            }
+        match tag {
+            0x3ffd_0003 => message = Some(value),
+            0x3fde_0003 => internet = Some(value),
+            _ => {}
         }
         off += 16;
     }
-    out
+    (message, internet)
 }
 
 /// PT_UNICODE (001F), else PT_STRING8 (001E) in the declared code page.
@@ -113,11 +115,10 @@ pub fn accepts(data: &[u8], info: &StreamInfo) -> bool {
 
 pub fn convert(data: &[u8]) -> Result<Document, Error> {
     let ole = Ole::open(data).map_err(|e| Error::Conversion(format!("not an OLE file: {e}")))?;
-    let props = long_properties(&ole);
-    let prop = |id: u32| props.iter().find(|(k, _)| *k == id).map(|(_, v)| *v);
+    let (message_cp, internet_cp) = codepage_properties(&ole);
     let known = |c: Option<String>| c.filter(|name| text::decode(b"", name).is_some());
-    let message = known(prop(0x3FFD).and_then(codepage_codec));
-    let internet = known(prop(0x3FDE).and_then(codepage_codec));
+    let message = known(message_cp.and_then(codepage_codec));
+    let internet = known(internet_cp.and_then(codepage_codec));
     let header_enc = message.clone().or(internet.clone());
     let body_enc = internet.or(message);
     let mut md = String::from("# Email Message\n\n");

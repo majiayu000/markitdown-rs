@@ -258,14 +258,34 @@ impl Dom {
 
     /// Descendant elements in document order matching `pred`.
     pub fn find_all_by(&self, id: usize, pred: &dyn Fn(&Dom, usize) -> bool, out: &mut Vec<usize>) {
-        let mut stack: Vec<usize> = self.nodes[id].children.iter().rev().copied().collect();
-        while let Some(c) = stack.pop() {
-            if matches!(self.nodes[c].kind, Kind::Element { .. }) {
-                if pred(self, c) {
-                    out.push(c);
+        let Some(&first) = self.children(id).first() else {
+            return;
+        };
+        let mut node = first;
+        loop {
+            if matches!(self.nodes[node].kind, Kind::Element { .. }) {
+                if pred(self, node) {
+                    out.push(node);
                 }
-                stack.extend(self.nodes[c].children.iter().rev());
+                if let Some(&first) = self.children(node).first() {
+                    node = first;
+                    continue;
+                }
             }
+            // Follow sibling/parent links in preorder, without retaining
+            // a stack proportional to the width of the document.
+            node = loop {
+                if let Some(next) = self.next(node) {
+                    break next;
+                }
+                let Some(parent) = self.parent(node) else {
+                    return;
+                };
+                if parent == id {
+                    return;
+                }
+                node = parent;
+            };
         }
     }
 
@@ -385,5 +405,66 @@ mod tests {
         dom.remove(group);
         assert_eq!(dom.find(group, "p"), Some(nested));
         assert_eq!(dom.find(section, "div"), None);
+    }
+}
+
+#[cfg(test)]
+mod allocation_tests {
+    use super::*;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    struct Probe;
+    thread_local! {
+        static TRAFFIC: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+    fn count(bytes: usize) {
+        let _ = TRAFFIC.try_with(|n| {
+            if let Some(old) = n.get() {
+                n.set(Some(old + bytes));
+            }
+        });
+    }
+    unsafe impl GlobalAlloc for Probe {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            count(layout.size());
+            unsafe { System.alloc(layout) }
+        }
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            count(size);
+            unsafe { System.realloc(ptr, layout, size) }
+        }
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+    #[global_allocator]
+    static ALLOC: Probe = Probe;
+
+    #[test]
+    fn find_all_preserves_preorder_without_a_sibling_stack() {
+        let mut dom = Dom::new("[document]");
+        let subtree = dom.element(ROOT, "section", vec![]);
+        let first = dom.element(subtree, "match", vec![]);
+        let nested = dom.element(first, "match", vec![]);
+        for _ in 0..8192 {
+            dom.element(subtree, "other", vec![]);
+        }
+        dom.text(subtree, "plain text".into());
+        let comment = dom.push(subtree, Kind::Comment("ignored".into()));
+        dom.element(comment, "match", vec![]);
+        let last = dom.element(subtree, "match", vec![]);
+        let outside = dom.element(ROOT, "match", vec![]);
+        // Existing contents are preserved; searches exclude the starting
+        // node and skip all children of non-elements.
+        let mut found = vec![outside];
+        found.reserve(3);
+        TRAFFIC.set(Some(0));
+        dom.find_all_by(subtree, &|d, c| d.name(c) == Some("match"), &mut found);
+        let bytes = TRAFFIC.replace(None).unwrap();
+        assert_eq!(found, [outside, first, nested, last]);
+        assert_eq!(dom.find_all(last, &["match"]), Vec::<usize>::new());
+        println!("descendant traversal allocated {bytes} bytes");
+        assert_eq!(bytes, 0);
     }
 }

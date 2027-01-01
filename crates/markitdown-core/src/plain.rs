@@ -6,21 +6,63 @@ use std::borrow::Cow;
 
 type Row<'a> = Vec<Cow<'a, str>>;
 
+/// ISO-2022-JP is seven-bit, but its double-byte characters can contain
+/// CSV punctuation. Only override ASCII for whole, strictly decodable
+/// samples with paired JIS X 0208 shifts and returns to ASCII.
+pub(super) fn decode_jis(data: &[u8], info: &StreamInfo) -> Option<String> {
+    if data.len() > crate::convert::CHARSET_SAMPLE_LIMIT || !data.contains(&0x1b) {
+        return None;
+    }
+    // The generic text converter also serves other formats such as XML.
+    if info.extension.as_deref().is_some_and(|ext| {
+        ![".csv", ".txt", ".text"]
+            .iter()
+            .any(|s| ext.eq_ignore_ascii_case(s))
+    }) || info.mimetype.as_deref().is_some_and(|mime| {
+        !["text/plain", "text/csv", "application/csv"]
+            .iter()
+            .any(|s| mime.eq_ignore_ascii_case(s))
+    }) {
+        return None;
+    }
+    let mut jis = false;
+    for part in data.split(|&b| b == 0x1b).skip(1) {
+        if jis {
+            part.strip_prefix(b"(B")?;
+        } else if !matches!(part, [b'$', b'B' | b'@', ..]) {
+            return None;
+        }
+        jis = !jis;
+    }
+    if jis
+        || data
+            .iter()
+            .any(|b| !matches!(b, b' '..=b'~' | b'\t' | b'\r' | b'\n' | 0x1b))
+    {
+        return None;
+    }
+    let decoded = text::decode(data, "iso-2022-jp")?;
+    decoded
+        .chars()
+        .any(|c| matches!(c, 'ぁ'..='ゖ' | 'ァ'..='ヺ' | '一'..='鿿'))
+        .then_some(decoded)
+}
+
 /// Decode with the stream charset (strict), else detect it.
-fn decode(data: &[u8], charset: Option<&str>) -> Result<String, Error> {
-    match charset {
+fn decode(data: &[u8], info: &StreamInfo) -> Result<String, Error> {
+    match info.charset.as_deref() {
         Some(c) => text::decode(data, c)
             .ok_or_else(|| Error::Conversion(format!("cannot decode input as {c}"))),
-        None => Ok(text::decode_detected(data)),
+        None => Ok(decode_jis(data, info).unwrap_or_else(|| text::decode_detected(data))),
     }
 }
 
-pub fn convert_text(data: &[u8], charset: Option<&str>) -> Result<String, Error> {
-    decode(data, charset)
+pub fn convert_text(data: &[u8], info: &StreamInfo) -> Result<String, Error> {
+    decode(data, info)
 }
 
-pub fn convert_csv(data: &[u8], charset: Option<&str>) -> Result<String, Error> {
-    let content = decode(data, charset)?;
+pub fn convert_csv(data: &[u8], info: &StreamInfo) -> Result<String, Error> {
+    let content = decode(data, info)?;
     let mut rows = csv_rows(content.trim_start_matches('\u{feff}'));
     trim_outer_blank_rows(&mut rows);
     if rows.is_empty() {

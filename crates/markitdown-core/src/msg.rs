@@ -18,7 +18,8 @@ fn codepage_codec(cp: u32) -> Option<String> {
         28594 => "iso8859-4",
         28595 => "iso8859-5",
         28597 => "iso8859-7",
-        28598 => "iso8859-8",
+        // ISO-8859-8-I uses the same byte mapping in logical order.
+        28598 | 38598 => "iso8859-8",
         28599 => "iso8859-9",
         28603 => "iso8859-13",
         28605 => "iso8859-15",

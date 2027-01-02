@@ -146,16 +146,25 @@ pub(super) fn chart_markdown(chart: &Element) -> Result<String, ChartError> {
         }
     }
 
-    let mut rows = vec![format!("| Category | {} |", names.join(" | "))];
-    if names.is_empty() {
-        rows[0] = "| Category |".into();
+    // Use the same cell escaping as CSV, retaining each label in a
+    // single Markdown cell even when the cached text contains pipes or breaks.
+    let mut header = String::from("| Category |");
+    for name in &names {
+        header.push(' ');
+        crate::plain::push_cell(&mut header, name);
+        header.push_str(" |");
     }
+    let mut rows = vec![header];
     for (i, cat) in categories.iter().enumerate() {
-        let mut row = vec![cat.clone()];
+        let mut row = String::from("| ");
+        crate::plain::push_cell(&mut row, cat);
+        row.push_str(" |");
         for v in &values {
-            row.push(v.get(i).cloned().unwrap_or_else(|| "None".into()));
+            row.push(' ');
+            row.push_str(v.get(i).map(String::as_str).unwrap_or("None"));
+            row.push_str(" |");
         }
-        rows.push(format!("| {} |", row.join(" | ")));
+        rows.push(row);
     }
     let separator = format!("|{}|", vec!["---"; names.len() + 1].join("|"));
     rows.insert(1, separator);
@@ -256,6 +265,56 @@ mod tests {
         let cache = crate::xml::parse(xml, &opts).unwrap();
         let values = super::series_values(Some(&cache)).ok().unwrap();
         assert_eq!(values, ["None", "2.5", "None", "42.0", "0.0", "None"]);
+    }
+
+    #[test]
+    fn chart_table_keeps_label_cells_and_value_order() {
+        let opts = crate::xml::ParseOptions {
+            namespaces: crate::pptx::NAMESPACES,
+            cdata_as_text: true,
+            normalize_after_unescape: false,
+            raw_names: false,
+        };
+        for (label, first, second, header, body) in [
+            (
+                "North | East",
+                "Actual",
+                "Forecast",
+                r"| Category | Actual | Forecast |",
+                r"| North \| East | 17.0 | 29.0 |",
+            ),
+            (
+                "North&#10;East",
+                "Actual | Prior&#10;Year",
+                "Forecast&#13;&#10;Plan",
+                r"| Category | Actual \| Prior Year | Forecast Plan |",
+                r"| North East | 17.0 | 29.0 |",
+            ),
+            (
+                "North&#13;&#10;East",
+                "Actual",
+                "Forecast",
+                "| Category | Actual | Forecast |",
+                "| North East | 17.0 | 29.0 |",
+            ),
+        ] {
+            // Store series in reverse XML order to exercise the existing c:order sort.
+            let xml = format!(
+                r#"<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:plotArea><c:barChart>
+              <c:ser><c:order val="1"/><c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>{second}</c:v></c:pt></c:strCache></c:strRef></c:tx>
+              <c:cat><c:strRef><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>{label}</c:v></c:pt></c:strCache></c:strRef></c:cat>
+              <c:val><c:numRef><c:numCache><c:ptCount val="1"/><c:pt idx="0"><c:v>29</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser>
+              <c:ser><c:order val="0"/><c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>{first}</c:v></c:pt></c:strCache></c:strRef></c:tx>
+              <c:cat><c:strRef><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>{label}</c:v></c:pt></c:strCache></c:strRef></c:cat>
+              <c:val><c:numRef><c:numCache><c:ptCount val="1"/><c:pt idx="0"><c:v>17</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser>
+              </c:barChart></c:plotArea></c:chart>"#
+            );
+            let chart = crate::xml::parse(xml.as_bytes(), &opts).unwrap();
+            assert_eq!(
+                super::chart_markdown(&chart).ok().unwrap(),
+                format!("\n\n### Chart\n\n{header}\n|---|---|---|\n{body}")
+            );
+        }
     }
 
     #[test]

@@ -95,7 +95,7 @@ pub fn convert_csv(data: &[u8], info: &StreamInfo) -> Result<String, Error> {
 }
 
 /// Escape pipes and collapse embedded line breaks as in _escape_table_cell.
-fn push_cell(out: &mut String, cell: &str) {
+pub(crate) fn push_cell(out: &mut String, cell: &str) {
     let mut chars = cell.chars().peekable();
     let mut backslashes = 0;
     while let Some(ch) = chars.next() {

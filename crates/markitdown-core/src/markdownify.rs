@@ -174,19 +174,23 @@ impl Converter<'_> {
         let Kind::Text(raw) = self.dom.kind(id) else {
             unreachable!()
         };
+        let parent_inside = remove_ws_inside(self.name_of(self.dom.parent(id)));
+        let prev = self.dom.prev(id);
+        let next = self.dom.next(id);
+        // normalize_ws collapses exactly this whitespace, so trim the borrowed
+        // prefix before rendering instead of copying the rendered string.
+        let raw = if remove_ws_outside(self.name_of(prev)) || (parent_inside && prev.is_none()) {
+            raw.trim_start_matches([' ', '\t', '\r', '\n'])
+        } else {
+            raw.as_str()
+        };
         let mut text = if ctx.pre {
-            raw.clone()
+            raw.to_owned()
         } else {
             normalize_ws(raw)
         };
         if !ctx.noformat && text.contains(['*', '_']) {
             text = text.replace('*', r"\*").replace('_', r"\_");
-        }
-        let parent_inside = remove_ws_inside(self.name_of(self.dom.parent(id)));
-        let prev = self.dom.prev(id);
-        let next = self.dom.next(id);
-        if remove_ws_outside(self.name_of(prev)) || (parent_inside && prev.is_none()) {
-            text = text.trim_start_matches([' ', '\t', '\r', '\n']).to_string();
         }
         if remove_ws_outside(self.name_of(next)) || (parent_inside && next.is_none()) {
             text.truncate(pystr::rstrip(&text).len());
@@ -532,16 +536,18 @@ impl Converter<'_> {
 
 /// `re_line_with_content.sub`: prefix every non-empty line.
 fn indent_lines(text: &str, indent: &str) -> String {
-    text.split('\n')
-        .map(|l| {
-            if l.is_empty() {
-                String::new()
-            } else {
-                format!("{indent}{l}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    let nonempty = text.split('\n').filter(|line| !line.is_empty()).count();
+    let mut out = String::with_capacity(text.len() + indent.len() * nonempty);
+    for (i, line) in text.split('\n').enumerate() {
+        if i != 0 {
+            out.push('\n');
+        }
+        if !line.is_empty() {
+            out.push_str(indent);
+            out.push_str(line);
+        }
+    }
+    out
 }
 
 /// markdownify's newline collapsing at child boundaries.
@@ -634,6 +640,37 @@ mod tests {
     use crate::html::convert_string;
 
     #[test]
+    fn indentation_preserves_empty_lines_and_utf8() {
+        use super::indent_lines;
+        for text in [
+            "",
+            "\n",
+            "\n\n",
+            "a",
+            "a\n",
+            "\na",
+            "a\n\nb",
+            "é☕\n \n中",
+            "a\r\nb",
+        ] {
+            for indent in ["", " ", "    ", "é"] {
+                let expected = text
+                    .split('\n')
+                    .map(|line| {
+                        if line.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{indent}{line}")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert_eq!(indent_lines(text, indent), expected);
+            }
+        }
+    }
+
+    #[test]
     fn ordered_lists_count_empty_items_but_not_comments_or_nested_items() {
         let html = r#"<ol start="8"><li>One</li><!-- ignored --><li></li>
           <li>Three<ol start="0"><li>A</li><li>B</li></ol></li><li>Four</li></ol>"#;
@@ -669,5 +706,21 @@ mod tests {
             convert_string(html, false),
             "1. One\n   * X\n2. Two\n\n1. New"
         );
+    }
+
+    #[test]
+    fn leading_space_trimming_respects_block_boundaries_and_preformatted_text() {
+        for (html, expected) in [
+            ("<p>\t\r\n中文_* <i>ok</i> x </p>", r"中文\_\* *ok* x"),
+            ("<div><p>First</p> \n Second</div>", "First\n\nSecond"),
+            ("<p>hi <span>  ok</span> !</p>", "hi  ok !"),
+            ("<p>one</p><p>  \u{a0}two</p>", "one\n\n\u{a0}two"),
+            (
+                "<pre>  keep_*  here\n  xx</pre>",
+                "```\n  keep_*  here\n  xx\n```",
+            ),
+        ] {
+            assert_eq!(convert_string(html, false), expected, "{html}");
+        }
     }
 }

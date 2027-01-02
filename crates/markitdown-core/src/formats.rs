@@ -31,7 +31,7 @@ pub static CONVERTERS: &[Converter] = &[
     Converter {
         name: "CsvConverter",
         accepts: |_, i| matches(i, &[".csv"], &["text/csv", "application/csv"]),
-        convert: |d, i, _| plain::convert_csv(d, i.charset.as_deref()).map(Document::from),
+        convert: |d, i, _| plain::convert_csv(d, i).map(Document::from),
     },
     Converter {
         name: "EpubConverter",
@@ -166,6 +166,6 @@ pub static CONVERTERS: &[Converter] = &[
                     &["text/", "application/json", "application/markdown"],
                 )
         },
-        convert: |d, i, _| plain::convert_text(d, i.charset.as_deref()).map(Document::from),
+        convert: |d, i, _| plain::convert_text(d, i).map(Document::from),
     },
 ];

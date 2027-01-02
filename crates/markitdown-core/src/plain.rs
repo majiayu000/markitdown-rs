@@ -2,22 +2,67 @@
 //! CsvConverter and IpynbConverter.
 
 use crate::{Document, Error, StreamInfo, text};
+use std::borrow::Cow;
+
+type Row<'a> = Vec<Cow<'a, str>>;
+
+/// ISO-2022-JP is seven-bit, but its double-byte characters can contain
+/// CSV punctuation. Only override ASCII for whole, strictly decodable
+/// samples with paired JIS X 0208 shifts and returns to ASCII.
+pub(super) fn decode_jis(data: &[u8], info: &StreamInfo) -> Option<String> {
+    if data.len() > crate::convert::CHARSET_SAMPLE_LIMIT || !data.contains(&0x1b) {
+        return None;
+    }
+    // The generic text converter also serves other formats such as XML.
+    if info.extension.as_deref().is_some_and(|ext| {
+        ![".csv", ".txt", ".text"]
+            .iter()
+            .any(|s| ext.eq_ignore_ascii_case(s))
+    }) || info.mimetype.as_deref().is_some_and(|mime| {
+        !["text/plain", "text/csv", "application/csv"]
+            .iter()
+            .any(|s| mime.eq_ignore_ascii_case(s))
+    }) {
+        return None;
+    }
+    let mut jis = false;
+    for part in data.split(|&b| b == 0x1b).skip(1) {
+        if jis {
+            part.strip_prefix(b"(B")?;
+        } else if !matches!(part, [b'$', b'B' | b'@', ..]) {
+            return None;
+        }
+        jis = !jis;
+    }
+    if jis
+        || data
+            .iter()
+            .any(|b| !matches!(b, b' '..=b'~' | b'\t' | b'\r' | b'\n' | 0x1b))
+    {
+        return None;
+    }
+    let decoded = text::decode(data, "iso-2022-jp")?;
+    decoded
+        .chars()
+        .any(|c| matches!(c, 'ぁ'..='ゖ' | 'ァ'..='ヺ' | '一'..='鿿'))
+        .then_some(decoded)
+}
 
 /// Decode with the stream charset (strict), else detect it.
-fn decode(data: &[u8], charset: Option<&str>) -> Result<String, Error> {
-    match charset {
+fn decode(data: &[u8], info: &StreamInfo) -> Result<String, Error> {
+    match info.charset.as_deref() {
         Some(c) => text::decode(data, c)
             .ok_or_else(|| Error::Conversion(format!("cannot decode input as {c}"))),
-        None => Ok(text::decode_detected(data)),
+        None => Ok(decode_jis(data, info).unwrap_or_else(|| text::decode_detected(data))),
     }
 }
 
-pub fn convert_text(data: &[u8], charset: Option<&str>) -> Result<String, Error> {
-    decode(data, charset)
+pub fn convert_text(data: &[u8], info: &StreamInfo) -> Result<String, Error> {
+    decode(data, info)
 }
 
-pub fn convert_csv(data: &[u8], charset: Option<&str>) -> Result<String, Error> {
-    let content = decode(data, charset)?;
+pub fn convert_csv(data: &[u8], info: &StreamInfo) -> Result<String, Error> {
+    let content = decode(data, info)?;
     let mut rows = csv_rows(content.trim_start_matches('\u{feff}'));
     trim_outer_blank_rows(&mut rows);
     if rows.is_empty() {
@@ -76,7 +121,7 @@ fn push_cell(out: &mut String, cell: &str) {
     }
 }
 
-fn trim_outer_blank_rows(rows: &mut Vec<Vec<String>>) {
+fn trim_outer_blank_rows(rows: &mut Vec<Row<'_>>) {
     let Some(header) = rows.iter().position(|r| !r.is_empty()) else {
         rows.clear();
         return;
@@ -117,7 +162,7 @@ pub(super) fn looks_like_quoted_csv(sample: &str) -> bool {
 }
 
 /// `list(csv.reader(io.StringIO(content, newline="")))`, excel dialect.
-fn csv_rows(content: &str) -> Vec<Vec<String>> {
+fn csv_rows(content: &str) -> Vec<Row<'_>> {
     #[derive(PartialEq, Clone, Copy)]
     enum S {
         StartRecord,
@@ -128,19 +173,19 @@ fn csv_rows(content: &str) -> Vec<Vec<String>> {
         EatCrnl,
     }
     let mut rows = Vec::new();
-    let mut fields: Vec<String> = Vec::new();
+    let mut fields: Row<'_> = Vec::new();
     let mut field = String::new();
     let mut field_len = 0usize;
     let mut state = S::StartRecord;
     // None stands for the end-of-line sentinel fed after each line
     let process = |c: Option<char>,
                    state: &mut S,
-                   fields: &mut Vec<String>,
+                   fields: &mut Row<'_>,
                    field: &mut String,
                    field_len: &mut usize| {
         let nl = matches!(c, Some('\n' | '\r'));
-        let save = |fields: &mut Vec<String>, field: &mut String, field_len: &mut usize| {
-            fields.push(std::mem::take(field));
+        let save = |fields: &mut Row<'_>, field: &mut String, field_len: &mut usize| {
+            fields.push(Cow::Owned(std::mem::take(field)));
             *field_len = 0;
         };
         if *state == S::StartRecord {
@@ -227,6 +272,18 @@ fn csv_rows(content: &str) -> Vec<Vec<String>> {
         }
     };
     for line in split_lines_keepends(content) {
+        // Only at a record boundary can we rule out embedded commas and
+        // newlines by looking at a single physical line. Borrow those cells
+        // from the decoded input, keeping a blank record distinct from ",".
+        if state == S::StartRecord && !line.contains('"') {
+            let record = line.trim_end_matches(['\r', '\n']);
+            rows.push(if record.is_empty() {
+                Vec::new()
+            } else {
+                record.split(',').map(Cow::Borrowed).collect()
+            });
+            continue;
+        }
         for c in line.chars() {
             process(Some(c), &mut state, &mut fields, &mut field, &mut field_len);
         }
@@ -237,7 +294,7 @@ fn csv_rows(content: &str) -> Vec<Vec<String>> {
     }
     // end of input inside a record (quoted field or partial line)
     if field_len != 0 || state == S::InQuoted {
-        fields.push(field);
+        fields.push(Cow::Owned(field));
         rows.push(fields);
     }
     rows
@@ -313,16 +370,31 @@ pub fn convert_ipynb(data: &[u8], charset: Option<&str>) -> Result<Document, Err
             .get("cell_type")
             .and_then(|t| t.as_str())
             .unwrap_or_default();
-        // Borrow source fragments from the parsed JSON instead of allocating
-        // one String per line, then another for each fenced cell.
-        let mut joined = String::new();
-        let source = match cell.get("source") {
-            None => "",
-            Some(serde_json::Value::String(s)) => s.as_str(),
+        let fences = match cell_type {
+            "markdown" => Some(("", "")),
+            "code" => Some(("```python\n", "\n```")),
+            "raw" => Some(("```\n", "\n```")),
+            _ => None,
+        };
+        if let Some((open, _)) = fences {
+            markdown.push_str(separator);
+            markdown.push_str(open);
+        }
+        // Append each validated fragment directly to the output. Unknown
+        // cell types still validate their source, but produce no output.
+        match cell.get("source") {
+            None => {}
+            Some(serde_json::Value::String(s)) => {
+                if fences.is_some() {
+                    markdown.push_str(s);
+                }
+            }
             Some(serde_json::Value::Array(lines)) => {
                 for line in lines {
                     let line = line.as_str().ok_or_else(bad)?;
-                    joined.push_str(line);
+                    if fences.is_some() {
+                        markdown.push_str(line);
+                    }
                     // Only array elements can be heading lines: the Python
                     // converter iterates a string source character by character.
                     if cell_type == "markdown"
@@ -332,19 +404,10 @@ pub fn convert_ipynb(data: &[u8], charset: Option<&str>) -> Result<Document, Err
                         title = Some(crate::pystr::strip(heading).to_string());
                     }
                 }
-                &joined
             }
             Some(_) => return Err(bad()),
-        };
-        let (open, close) = match cell_type {
-            "markdown" => ("", ""),
-            "code" => ("```python\n", "\n```"),
-            "raw" => ("```\n", "\n```"),
-            _ => continue,
-        };
-        markdown.push_str(separator);
-        markdown.push_str(open);
-        markdown.push_str(source);
+        }
+        let Some((_, close)) = fences else { continue };
         markdown.push_str(close);
         separator = "\n\n";
     }

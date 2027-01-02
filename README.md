@@ -146,6 +146,10 @@ Known differences:
   detection uses chardetng instead of charset_normalizer, which disagrees on
   short legacy 8-bit text and on Outlook messages that declare the wrong code
   page (`tests/known-diffs.txt`).
+- **Outlook MSG code page 38598.** We decode explicitly declared
+  ISO-8859-8-I (logical Hebrew) in stored order. Python markitdown 0.1.9
+  can fall back to the message code page when it cannot resolve `cp38598`,
+  turning a Hebrew body into Western text.
 - **Style maps embedded by mammoth** (a `mammoth/style-map` part) are ignored
   by the Rust converter; the Python module applies them when given a
   `style_map` (see [Python](#python)).

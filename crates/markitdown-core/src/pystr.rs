@@ -89,14 +89,17 @@ pub fn splitlines(s: &str) -> Vec<&str> {
 
 /// `textwrap.dedent()`
 pub fn dedent(text: &str) -> String {
-    let lines: Vec<&str> = text.split('\n').collect();
     // whitespace-only lines are emptied and do not count for the margin
     let blank = |l: &str| !l.is_empty() && l.chars().all(|c| c == ' ' || c == '\t');
     let mut margin: Option<&str> = None;
-    for l in &lines {
+    let mut blank_bytes = 0;
+    let mut nonblank = 0;
+    for l in text.split('\n') {
         if l.is_empty() || blank(l) {
+            blank_bytes += l.len();
             continue;
         }
+        nonblank += 1;
         let indent = &l[..l.len() - l.trim_start_matches([' ', '\t']).len()];
         margin = Some(match margin {
             None => indent,
@@ -113,17 +116,18 @@ pub fn dedent(text: &str) -> String {
         });
     }
     let margin = margin.unwrap_or("");
-    lines
-        .iter()
-        .map(|l| {
-            if blank(l) {
-                ""
-            } else {
-                l.strip_prefix(margin).unwrap_or(l)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    // Every nonblank line starts with the common margin. Size the
+    // result exactly and stream lines without either pointer list.
+    let mut out = String::with_capacity(text.len() - blank_bytes - nonblank * margin.len());
+    for (i, l) in text.split('\n').enumerate() {
+        if i != 0 {
+            out.push('\n');
+        }
+        if !blank(l) {
+            out.push_str(l.strip_prefix(margin).unwrap_or(l));
+        }
+    }
+    out
 }
 
 /// `str(float)` as CPython prints it.
@@ -183,6 +187,25 @@ pub fn float_repr(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dedent_preserves_python_line_and_margin_semantics() {
+        for (input, expected) in [
+            ("", ""),
+            ("\n", "\n"),
+            ("  \n\t \n", "\n\n"),
+            ("  alpha\n    β\n  gamma\n", "alpha\n  β\ngamma\n"),
+            ("\talpha\n\t β\n\t\n", "alpha\n β\n\n"),
+            (" \talpha\n  β\n", "\talpha\n β\n"),
+            ("  a\n b\n", "  a\n b\n"),
+            ("  a\r\n  b\r\n", "a\r\nb\r\n"),
+            ("    α\n     🧪\n   \n", "α\n 🧪\n\n"),
+            ("x\n  y\n", "x\n  y\n"),
+            ("\t\n\n", "\n\n"),
+        ] {
+            assert_eq!(dedent(input), expected);
+        }
+    }
 
     #[test]
     fn float_repr_uses_python_ties_and_notation() {

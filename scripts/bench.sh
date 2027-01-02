@@ -27,9 +27,24 @@ echo "# $(oracle/.venv/bin/python -V) markitdown $(oracle/.venv/bin/python -c 'i
 echo "# load: $(uptime | sed 's/.*load average[s]*: //')"
 
 echo "## identical output (python CLI vs rust CLI)"
-for f in "${FILES[@]}"; do
-  if cmp -s <("$PY" "$f") <("$RS" "$f"); then echo "same  $f"; else echo "DIFF  $f"; fi
-done
+# Process substitutions hide conversion failures from cmp (even two empty
+# outputs can look identical). Check each CLI before comparing exact bytes.
+(
+  scratch=$(mktemp -d "${TMPDIR:-/tmp}/markitdown-bench.XXXXXXXX")
+  trap 'rm -f "$scratch/python" "$scratch/rust"; rmdir "$scratch"' EXIT
+  for f in "${FILES[@]}"; do
+    "$PY" "$f" > "$scratch/python" || { echo "$PY failed on $f" >&2; exit 1; }
+    "$RS" "$f" > "$scratch/rust" || { echo "$RS failed on $f" >&2; exit 1; }
+    if cmp -s "$scratch/python" "$scratch/rust"; then
+      echo "same  $f"
+    elif [[ $? == 1 ]]; then
+      echo "DIFF  $f"
+    else
+      echo "comparison failed on $f" >&2
+      exit 1
+    fi
+  done
+)
 
 echo "## in-process conversion (file read + convert, warm, median of $N; python: 5)"
 target/release/examples/bench "$N" "${FILES[@]}"

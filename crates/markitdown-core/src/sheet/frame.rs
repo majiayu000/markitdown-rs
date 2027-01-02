@@ -4,6 +4,7 @@
 
 use super::{Cell, DateTime};
 use crate::pystr;
+use std::borrow::Cow;
 
 /// pandas' default STR_NA_VALUES
 const NA_VALUES: &[&str] = &[
@@ -209,20 +210,20 @@ fn infer(values: &[&Cell]) -> Column {
 
 /// Python equality classes for dict keys: True == 1 == 1.0 and False == 0.
 #[derive(PartialEq, Eq, Hash)]
-enum Key {
+enum Key<'a> {
     Int(i128),
     Float(u64),
-    Str(String),
+    Str(Cow<'a, str>),
     Other(String),
 }
 
-fn key(c: &Cell) -> Key {
+fn key(c: &Cell) -> Key<'_> {
     match c {
         Cell::Int(i) => Key::Int(*i),
         Cell::Bool(b) => Key::Int(*b as i128),
         Cell::Float(f) if f.fract() == 0.0 && f.abs() < 1e38 => Key::Int(*f as i128),
         Cell::Float(f) => Key::Float(f.to_bits()),
-        Cell::Str(s) => Key::Str(s.clone()),
+        Cell::Str(s) => Key::Str(Cow::Borrowed(s)),
         other => Key::Other(format!("{other:?}")),
     }
 }
@@ -231,14 +232,16 @@ fn key(c: &Cell) -> Key {
 /// replaced by the first equal value seen (a `memo` dict), so `True` after
 /// `1` becomes `1` and `1.0` after `1` becomes `1`.
 fn sanitize_objects(values: &[&Cell]) -> Vec<Option<Cell>> {
-    let mut memo: std::collections::HashMap<Key, Cell> = std::collections::HashMap::new();
+    // The source cells outlive this temporary memo. Borrow both string keys
+    // and the first equal cell; only the output cells need owned copies.
+    let mut memo: std::collections::HashMap<Key<'_>, &Cell> = std::collections::HashMap::new();
     values
         .iter()
         .map(|v| {
             if is_na(v) {
                 return None;
             }
-            Some(memo.entry(key(v)).or_insert_with(|| (*v).clone()).clone())
+            Some((*memo.entry(key(v)).or_insert(v)).clone())
         })
         .collect()
 }
@@ -526,13 +529,19 @@ fn duration_column_mixed_with_text_keeps_python_object_format() {
     );
 }
 
-/// `_write_cell`: html-escape, strip, and keep double spaces as &nbsp;.
-fn cell_html(s: &str) -> String {
-    let escaped = s
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    pystr::strip(&escaped).replace("  ", "&nbsp;&nbsp;")
+/// Write directly into the table. Escaping never changes the whitespace
+/// boundaries, so we can strip before expanding entities.
+fn push_cell_html(html: &mut String, s: &str) {
+    let mut chars = pystr::strip(s).chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '&' => html.push_str("&amp;"),
+            '<' => html.push_str("&lt;"),
+            '>' => html.push_str("&gt;"),
+            ' ' if chars.next_if_eq(&' ').is_some() => html.push_str("&nbsp;&nbsp;"),
+            _ => html.push(c),
+        }
+    }
 }
 
 /// PythonParser gives real labels priority over "Unnamed: i" placeholders.
@@ -544,7 +553,7 @@ fn column_names(header: &[Cell]) -> Vec<String> {
         .map(|(i, c)| match c {
             Cell::Empty => {
                 let name = format!("Unnamed: {i}");
-                (Key::Str(name.clone()), name)
+                (Key::Str(Cow::Owned(name.clone())), name)
             }
             Cell::NaN => (Key::Other("nan".into()), "nan".into()),
             Cell::Float(f) => (key(c), pystr::float_repr(*f)),
@@ -556,11 +565,11 @@ fn column_names(header: &[Cell]) -> Vec<String> {
     let mut reserved: std::collections::HashSet<String> = keys
         .iter()
         .filter_map(|k| match k {
-            Key::Str(s) => Some(s.clone()),
+            Key::Str(s) => Some(s.to_string()),
             _ => None,
         })
         .collect();
-    let mut counts = std::collections::HashMap::<&Key, usize>::new();
+    let mut counts = std::collections::HashMap::<&Key<'_>, usize>::new();
     let (unnamed, named): (Vec<_>, Vec<_>) =
         (0..header.len()).partition(|&i| matches!(header[i], Cell::Empty));
     for i in named.into_iter().chain(unnamed) {
@@ -570,7 +579,7 @@ fn column_names(header: &[Cell]) -> Vec<String> {
             continue;
         }
         let base = match &keys[i] {
-            Key::Str(s) => s,
+            Key::Str(s) => s.as_ref(),
             _ => &labels[i],
         };
         loop {
@@ -596,7 +605,9 @@ pub fn to_html(rows: &[Vec<Cell>]) -> String {
         return html;
     };
     for name in column_names(header) {
-        html.push_str(&format!("<th>{}</th>", cell_html(&name)));
+        html.push_str("<th>");
+        push_cell_html(&mut html, &name);
+        html.push_str("</th>");
     }
     html.push_str("</tr></thead><tbody>");
     let body = &rows[1..];
@@ -606,7 +617,9 @@ pub fn to_html(rows: &[Vec<Cell>]) -> String {
     for r in 0..body.len() {
         html.push_str("<tr>");
         for col in &columns {
-            html.push_str(&format!("<td>{}</td>", cell_html(&col[r])));
+            html.push_str("<td>");
+            push_cell_html(&mut html, &col[r]);
+            html.push_str("</td>");
         }
         html.push_str("</tr>");
     }
@@ -649,4 +662,25 @@ mod header_tests {
             ["x", "x.1", "Unnamed: 2"]
         );
     }
+}
+
+#[test]
+fn sheet_html_escapes_once_and_preserves_paired_spaces() {
+    let rows = [
+        vec![Cell::Str("  A & B   C  ".into()), Cell::Str("数量".into())],
+        vec![
+            Cell::Str("\u{2003}<a>&amp;    b   c\u{a0}".into()),
+            Cell::Int(42),
+        ],
+        vec![Cell::Str("  ".into()), Cell::Int(7)],
+    ];
+    assert_eq!(
+        to_html(&rows),
+        concat!(
+            r#"<table border="1" class="dataframe"><thead><tr style="text-align: right;">"#,
+            "<th>A &amp; B&nbsp;&nbsp; C</th><th>数量</th></tr></thead><tbody>",
+            "<tr><td>&lt;a&gt;&amp;amp;&nbsp;&nbsp;&nbsp;&nbsp;b&nbsp;&nbsp; c</td><td>42</td></tr>",
+            "<tr><td></td><td>7</td></tr></tbody></table>"
+        )
+    );
 }

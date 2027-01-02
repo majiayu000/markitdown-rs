@@ -23,7 +23,7 @@ const fn sniff(
     }
 }
 
-pub fn identify(data: &[u8]) -> Option<Sniff> {
+pub fn identify(data: &[u8], infer_word_main_part: bool) -> Option<Sniff> {
     if data.is_empty() {
         return None;
     }
@@ -55,7 +55,7 @@ pub fn identify(data: &[u8]) -> Option<Sniff> {
         {
             return Some(text);
         }
-        return Some(identify_zip(data));
+        return Some(identify_zip(data, infer_word_main_part));
     }
     if data.starts_with(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") {
         return identify_ole(data);
@@ -91,7 +91,7 @@ pub fn identify(data: &[u8]) -> Option<Sniff> {
     identify_text(data)
 }
 
-fn identify_zip(data: &[u8]) -> Sniff {
+fn identify_zip(data: &[u8], infer_word_main_part: bool) -> Sniff {
     let Ok(mut z) = Archive::new(data) else {
         return sniff("application/zip", &["zip"], false);
     };
@@ -123,7 +123,107 @@ fn identify_zip(data: &[u8]) -> Sniff {
     {
         return sniff("application/epub+zip", &["epub"], false);
     }
+    if infer_word_main_part && has_alternate_word_main_part(&mut z) {
+        return sniff(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            &["docx", "docm"],
+            false,
+        );
+    }
     sniff("application/zip", &["zip"], false)
+}
+
+/// A Word document need not store its main part under word/document.xml.
+/// Match the package relationship to the explicitly typed existing main part;
+/// other recognized Office layouts and EPUB keep their existing fast paths.
+fn has_alternate_word_main_part(z: &mut Archive<'_>) -> bool {
+    use crate::xml::{ParseOptions, parse};
+
+    if !z.contains("_rels/.rels") || !z.contains("[Content_Types].xml") {
+        return false;
+    }
+    let opts = ParseOptions {
+        namespaces: &[
+            (
+                "rel",
+                "http://schemas.openxmlformats.org/package/2006/relationships",
+            ),
+            (
+                "ct",
+                "http://schemas.openxmlformats.org/package/2006/content-types",
+            ),
+        ],
+        cdata_as_text: false,
+        normalize_after_unescape: false,
+        raw_names: false,
+    };
+    let Some(rels) = z
+        .read("_rels/.rels")
+        .ok()
+        .flatten()
+        .and_then(|b| parse(&b, &opts).ok())
+    else {
+        return false;
+    };
+    let Some(types) = z
+        .read("[Content_Types].xml")
+        .ok()
+        .flatten()
+        .and_then(|b| parse(&b, &opts).ok())
+    else {
+        return false;
+    };
+    if &*rels.name != "rel:Relationships" || &*types.name != "ct:Types" {
+        return false;
+    }
+    // The reader requires Id and selects the first existing officeDocument
+    // relationship. Inference must not choose a different, later typed part.
+    // Only infer an alternate layout when the metadata identifies one main
+    // part unambiguously; explicit DOCX conversion is left unchanged.
+    let mut document_rels = rels.children_named("rel:Relationship").filter(|r| {
+        r.attr("Type") == Some("http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument")
+    });
+    let Some(rel) = document_rels.next() else {
+        return false;
+    };
+    let Some(id) = rel.attr("Id") else {
+        return false;
+    };
+    if document_rels.next().is_some()
+        || id.is_empty()
+        || id.chars().any(char::is_whitespace)
+        || !matches!(rel.attr("TargetMode"), None | Some("Internal"))
+        || rels
+            .children_named("rel:Relationship")
+            .filter(|r| r.attr("Id") == Some(id))
+            .count()
+            != 1
+    {
+        return false;
+    }
+    let Some(target) = rel.attr("Target").map(|t| t.trim_start_matches('/')) else {
+        return false;
+    };
+    if target.is_empty() || !z.contains(target) {
+        return false;
+    }
+    // Duplicate overrides would make the detector's type selection differ
+    // from the reader's last-definition-wins content type map.
+    let mut overrides = types.children_named("ct:Override").filter(|part| {
+        part.attr("PartName")
+            .is_some_and(|name| name.trim_start_matches('/') == target)
+    });
+    let Some(part) = overrides.next() else {
+        return false;
+    };
+    overrides.next().is_none()
+        && matches!(
+            part.attr("ContentType"),
+            Some(
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+                    | "application/vnd.ms-word.document.macroEnabled.main+xml"
+            )
+        )
 }
 
 fn identify_ole(data: &[u8]) -> Option<Sniff> {

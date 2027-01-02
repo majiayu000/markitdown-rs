@@ -258,6 +258,11 @@ fn call(stag: &str, el: &Element) -> R<Option<Val>> {
                 });
             };
             for (stag, v) in children_list(el, None)? {
+                // Argument formatting metadata is not part of the function name.
+                // Ignore it without splitting adjacent name runs.
+                if stag == "argPr" {
+                    continue;
+                }
                 if stag == "r" {
                     parts.push(v.into_string()?);
                 } else {

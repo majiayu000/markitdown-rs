@@ -3,6 +3,11 @@ use std::io::{Cursor, Read, Write};
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 fn picture_label(label: &str, keep_data_uris: bool) -> String {
+    let label = label
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
     let fixture = include_bytes!("../../../tests/fixtures/pptx/gen-groups-pictures.pptx");
     let mut input = ZipArchive::new(Cursor::new(fixture)).unwrap();
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
@@ -61,6 +66,65 @@ fn literal_backslashes_survive_picture_alt_markdown() {
         ] {
             let expected = control.replace("![Output directory C:]", &format!("![{escaped}]"));
             assert_eq!(picture_label(label, keep_data_uris), expected);
+        }
+    }
+}
+
+#[test]
+fn image_alt_is_literal_after_existing_whitespace_and_bracket_normalization() {
+    for keep_data_uris in [false, true] {
+        let control = picture_label("Output directory C:", keep_data_uris);
+        for (label, escaped) in [
+            (r"`C:\path`", r"\`C:\\path\`"),
+            (
+                r"*path* _folder_ ~~new~~",
+                r"\*path\* \_folder\_ \~\~new\~\~",
+            ),
+            ("literal &amp; &#65; <tag>", r"literal \&amp; \&#65; \<tag>"),
+            (
+                r" [`C:\path`] *A*&amp;\ [end] ",
+                r"\`C:\\path\` \*A\*\&amp;\\ end",
+            ),
+            ("Fish & Chips", "Fish & Chips"),
+            ("A [logo] with   spaces", "A logo with spaces"),
+        ] {
+            let expected = control.replace("![Output directory C:]", &format!("![{escaped}]"));
+            assert_eq!(picture_label(label, keep_data_uris), expected, "{label:?}");
+        }
+        let long = r"`C:\path` *word* &amp; [label] ".repeat(100);
+        let escaped = r"\`C:\\path\` \*word\* \&amp; label ".repeat(100);
+        let expected = control.replace(
+            "![Output directory C:]",
+            &format!("![{}]", escaped.trim_end()),
+        );
+        assert_eq!(picture_label(&long, keep_data_uris), expected);
+    }
+}
+
+#[test]
+fn inert_alt_punctuation_keeps_existing_raw_markdown() {
+    for keep in [false, true] {
+        let control = picture_label("Output directory C:", keep);
+        for (label, expected_label) in [
+            ("texture_grid_R2", "texture_grid_R2"),
+            ("R&D plan", "R&D plan"),
+            ("damage_report_2026.png", "damage_report_2026.png"),
+            ("Δ < 2; ~1ms", "Δ < 2; ~1ms"),
+            ("2 * 2", "2 * 2"),
+            ("2 * 2 * 2", "2 * 2 * 2"),
+            ("a__b__c", "a__b__c"),
+            (
+                r"C:\damage_report_2026.png & R&D",
+                r"C:\\damage_report_2026.png & R&D",
+            ),
+            ("A `single tick", "A `single tick"),
+            ("*", "*"),
+        ] {
+            assert_eq!(
+                picture_label(label, keep),
+                control.replace("![Output directory C:]", &format!("![{expected_label}]")),
+                "{label:?}"
+            );
         }
     }
 }

@@ -274,6 +274,73 @@ fn frame_text(body: Option<&Element>) -> String {
         .join("\n")
 }
 
+// Alt labels are plain text, but keep literal punctuation that cannot
+// participate in Markdown syntax unescaped for ordinary source parity.
+// Count potential delimiter *runs*, rather than individual characters.
+fn alt_mark_index(c: char) -> Option<usize> {
+    match c {
+        '`' => Some(0),
+        '*' => Some(1),
+        '_' => Some(2),
+        '~' => Some(3),
+        _ => None,
+    }
+}
+
+fn alt_mark_candidate(alt: &str, index: usize, c: char, previous: Option<char>) -> bool {
+    if c == '`' {
+        return true;
+    }
+    let end = index + alt[index..].bytes().take_while(|&b| b == c as u8).count();
+    let next = alt[end..].chars().next();
+    let touches_text = |ch: Option<char>| ch.is_some_and(|ch| !pystr::is_space(ch));
+    // Intraword underscore runs between letters/numbers are plain text.
+    if c == '_'
+        && previous.is_some_and(char::is_alphanumeric)
+        && next.is_some_and(char::is_alphanumeric)
+    {
+        return false;
+    }
+    touches_text(previous) || touches_text(next)
+}
+
+fn alt_mark_pairs(alt: &str) -> [bool; 4] {
+    let mut runs = [0u8; 4];
+    let mut previous = None;
+    for (index, c) in alt.char_indices() {
+        if previous != Some(c)
+            && let Some(kind) = alt_mark_index(c)
+            && runs[kind] < 2
+            && alt_mark_candidate(alt, index, c, previous)
+        {
+            runs[kind] += 1;
+        }
+        previous = Some(c);
+    }
+    runs.map(|n| n >= 2)
+}
+
+fn alt_possible_entity(tail: &str) -> bool {
+    // Markdown entities need a semicolon. Bound the lookahead to the
+    // maximum named-entity length; plain labels such as R&D stay unchanged.
+    let Some(end) = tail.bytes().take(33).position(|b| b == b';') else {
+        return false;
+    };
+    // The semicolon is ASCII, so this slice is always on a UTF-8 boundary.
+    let entity = &tail[..end];
+    if let Some(number) = entity.strip_prefix('#') {
+        if let Some(hex) = number.strip_prefix(['x', 'X']) {
+            return !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit());
+        }
+        return !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
+    }
+    entity
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphabetic)
+        && entity.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 struct Slide<'a> {
     rels: Vec<Rel>,
     layout: Layout<'a>,
@@ -574,23 +641,44 @@ impl Ctx<'_, '_> {
                 }
             })
             .collect();
+        let pairs = alt_mark_pairs(&alt);
+        let last_angle = alt.rfind('>');
         let mut squeezed = String::new();
         let mut in_ws = false;
-        for c in alt.chars() {
+        let mut previous = None;
+        let mut escape_mark = false;
+        for (index, c) in alt.char_indices() {
             if pystr::is_space(c) {
                 if !in_ws {
                     squeezed.push(' ');
                 }
                 in_ws = true;
             } else {
-                // A literal backslash must not escape the closing Markdown
-                // bracket (or consume the next literal backslash).
-                if c == '\\' {
+                if let Some(kind) = alt_mark_index(c) {
+                    if previous != Some(c) {
+                        escape_mark = pairs[kind] && alt_mark_candidate(&alt, index, c, previous);
+                    }
+                } else {
+                    escape_mark = false;
+                }
+                // Escape actual/potential inline syntax, preserving the
+                // old source for inert punctuation and ordinary labels.
+                if c == '\\'
+                    || escape_mark
+                    || (c == '&' && alt_possible_entity(&alt[index + 1..]))
+                    || (c == '<'
+                        && last_angle.is_some_and(|end| end > index)
+                        && alt[index + 1..]
+                            .chars()
+                            .next()
+                            .is_some_and(|ch| !pystr::is_space(ch)))
+                {
                     squeezed.push('\\');
                 }
                 squeezed.push(c);
                 in_ws = false;
             }
+            previous = Some(c);
         }
         let alt = pystr::strip(&squeezed);
         if self.opts.keep_data_uris {

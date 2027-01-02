@@ -129,7 +129,13 @@ pub fn guesses(data: &[u8], base: &StreamInfo) -> Vec<StreamInfo> {
     {
         enhanced.extension = extension_for(m).map(str::to_string);
     }
-    let sniffed = guarded("content sniffing", || Ok(detect::identify(data))).unwrap_or(None);
+    // The alternate-part fallback is for inputs without a format hint.
+    // Explicit conversion keeps its existing decompression and dispatch behavior.
+    let infer_word_main_part = base.extension.is_none() && base.mimetype.is_none();
+    let sniffed = guarded("content sniffing", || {
+        Ok(detect::identify(data, infer_word_main_part))
+    })
+    .unwrap_or(None);
     let Some(s) = sniffed else {
         return vec![enhanced];
     };

@@ -287,14 +287,13 @@ fn from_excel(value: f64, date1904: bool, timedelta: bool) -> Option<Cell> {
 
 /// Column number (1-based) of an A1 reference.
 fn column_of(r: &str) -> Option<usize> {
-    let letters: String = r.chars().take_while(char::is_ascii_alphabetic).collect();
-    if letters.is_empty() {
-        return None;
+    let mut column = 0usize;
+    for b in r.bytes().take_while(u8::is_ascii_alphabetic) {
+        column = column
+            .saturating_mul(26)
+            .saturating_add((b.to_ascii_uppercase() - b'A' + 1) as usize);
     }
-    Some(letters.to_ascii_uppercase().bytes().fold(0usize, |acc, b| {
-        acc.saturating_mul(26)
-            .saturating_add((b - b'A' + 1) as usize)
-    }))
+    (column != 0).then_some(column)
 }
 
 fn row_of(r: &str) -> Option<usize> {
@@ -641,6 +640,77 @@ fn sheet_rows(
 #[cfg(test)]
 mod empty_string_tests {
     use super::*;
+
+    use std::{
+        alloc::{GlobalAlloc, Layout, System},
+        cell::Cell as AllocCell,
+    };
+    struct ColumnAlloc;
+    thread_local! {
+        static COLUMN_ALLOCS: AllocCell<Option<usize>> = const { AllocCell::new(None) };
+    }
+    fn count_column_alloc() {
+        let _ = COLUMN_ALLOCS.try_with(|n| {
+            if let Some(count) = n.get() {
+                n.set(Some(count + 1));
+            }
+        });
+    }
+    unsafe impl GlobalAlloc for ColumnAlloc {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            count_column_alloc();
+            unsafe { System.alloc(layout) }
+        }
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            count_column_alloc();
+            unsafe { System.realloc(ptr, layout, size) }
+        }
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+    #[global_allocator]
+    static COLUMN_ALLOC: ColumnAlloc = ColumnAlloc;
+
+    #[test]
+    fn column_references_preserve_values_without_allocations() {
+        let cases: Vec<_> = (1..=16_384usize)
+            .map(|n| {
+                let mut k = n;
+                let mut letters = Vec::new();
+                while k > 0 {
+                    k -= 1;
+                    letters.push(b'A' + (k % 26) as u8);
+                    k /= 26;
+                }
+                letters.reverse();
+                let upper = String::from_utf8(letters).unwrap();
+                (format!("{}42", upper.to_ascii_lowercase()), n)
+            })
+            .collect();
+        for (reference, expected) in &cases {
+            assert_eq!(column_of(reference), Some(*expected));
+        }
+        for (reference, expected) in [
+            ("", None),
+            ("42", None),
+            ("éA1", None),
+            ("Aé1", Some(1)),
+            ("aB!C", Some(28)),
+            ("Z", Some(26)),
+            ("AA", Some(27)),
+        ] {
+            assert_eq!(column_of(reference), expected);
+        }
+        assert_eq!(column_of(&"Z".repeat(100)), Some(usize::MAX));
+        COLUMN_ALLOCS.set(Some(0));
+        for (reference, expected) in &cases {
+            assert_eq!(column_of(reference), Some(*expected));
+        }
+        let count = COLUMN_ALLOCS.replace(None).unwrap();
+        eprintln!("column references={} allocations={count}", cases.len());
+        assert_eq!(count, 0);
+    }
 
     fn rows(body: &str) -> Vec<Vec<Cell>> {
         let xml = format!(

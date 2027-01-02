@@ -66,3 +66,140 @@ fn ordinary_zip_remains_zip() {
             .contains("A normal zip file, not an Office document.")
     );
 }
+
+#[test]
+fn alternate_main_inference_requires_unambiguous_complete_metadata() {
+    const REL: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
+    const WORD: &str =
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
+    const MACRO: &str = "application/vnd.ms-word.document.macroEnabled.main+xml";
+    const A: &str = "word/body.xml";
+    const B: &str = "word/other.xml";
+    let relation =
+        |id: &str, target: &str| format!(r#"<Relationship {id} Type="{REL}" Target="{target}"/>"#);
+    let part = |name, content| format!(r#"<Override PartName="/{name}" ContentType="{content}"/>"#);
+    let good_rel = relation(r#"Id="a""#, A);
+    let good_part = part(A, WORD);
+    let doc = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Ordinary test content.</w:t></w:r></w:p></w:body></w:document>"#;
+    let mut failures = Vec::new();
+    for (name, relations, types, valid) in [
+        ("single", good_rel.clone(), good_part.clone(), true),
+        ("macro", good_rel.clone(), part(A, MACRO), true),
+        ("missing-id", relation("", A), good_part.clone(), false),
+        (
+            "empty-id",
+            relation(r#"Id="""#, A),
+            good_part.clone(),
+            false,
+        ),
+        (
+            "first-untyped",
+            format!("{}{good_rel}", relation(r#"Id="b""#, B)),
+            good_part.clone(),
+            false,
+        ),
+        (
+            "two-typed",
+            format!("{good_rel}{}", relation(r#"Id="b""#, B)),
+            format!("{good_part}{}", part(B, WORD)),
+            false,
+        ),
+        (
+            "duplicate-override",
+            good_rel.clone(),
+            format!("{good_part}{}", part(A, "application/xml")),
+            false,
+        ),
+        (
+            "missing-part",
+            relation(r#"Id="a""#, "word/missing.xml"),
+            part("word/missing.xml", WORD),
+            false,
+        ),
+        ("no-override", good_rel.clone(), String::new(), false),
+        (
+            "internal",
+            relation(r#"Id="a" TargetMode="Internal""#, A),
+            good_part.clone(),
+            true,
+        ),
+        (
+            "space-id",
+            relation(r#"Id=" ""#, A),
+            good_part.clone(),
+            false,
+        ),
+        (
+            "embedded-space-id",
+            relation(r#"Id="a b""#, A),
+            good_part.clone(),
+            false,
+        ),
+        (
+            "external-mode",
+            relation(r#"Id="a" TargetMode="External""#, A),
+            good_part.clone(),
+            false,
+        ),
+        (
+            "unknown-mode",
+            relation(r#"Id="a" TargetMode="Unexpected""#, A),
+            good_part.clone(),
+            false,
+        ),
+        (
+            "duplicate-id",
+            format!(r#"{good_rel}<Relationship Id="a" Type="unrelated" Target="{B}"/>"#),
+            good_part.clone(),
+            false,
+        ),
+        (
+            "unrelated-valid",
+            format!(r#"{good_rel}<Relationship Id="b" Type="unrelated" Target="{B}"/>"#),
+            good_part.clone(),
+            true,
+        ),
+        ("bad-rels-root", good_rel.clone(), good_part.clone(), false),
+        ("bad-types-root", good_rel.clone(), good_part.clone(), false),
+    ] {
+        let rels = format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{relations}</Relationships>"#
+        );
+        let types = format!(
+            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">{types}</Types>"#
+        );
+        let rels = if name == "bad-rels-root" {
+            rels.replace("Relationships", "WrongRoot")
+        } else {
+            rels
+        };
+        let types = if name == "bad-types-root" {
+            types
+                .replace("<Types", "<WrongRoot")
+                .replace("</Types>", "</WrongRoot>")
+        } else {
+            types
+        };
+        let bytes = archive(&[
+            ("_rels/.rels", &rels),
+            ("[Content_Types].xml", &types),
+            (A, doc),
+            (B, doc),
+            ("readme.txt", "Ordinary ZIP control"),
+        ]);
+        let opts = Options::default();
+        let result = convert_document(&bytes, &StreamInfo::from_path("word"), &opts);
+        let pass = if valid {
+            let explicit =
+                convert_document(&bytes, &StreamInfo::from_path("word.docx"), &opts).unwrap();
+            result.is_ok_and(|inferred| inferred == explicit)
+        } else {
+            result.is_ok_and(|inferred| inferred.markdown.contains("## File: readme.txt"))
+        };
+        if !pass {
+            failures.push(name);
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}

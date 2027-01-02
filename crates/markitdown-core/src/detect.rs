@@ -173,18 +173,57 @@ fn has_alternate_word_main_part(z: &mut Archive<'_>) -> bool {
     else {
         return false;
     };
-    rels.children_named("rel:Relationship")
-        .filter(|r| r.attr("Type") == Some("http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"))
-        .filter_map(|r| r.attr("Target"))
-        .map(|target| target.trim_start_matches('/'))
-        .filter(|target| z.contains(target))
-        .any(|target| types.children_named("ct:Override").any(|part| {
-            part.attr("PartName").is_some_and(|name| name.trim_start_matches('/') == target)
-                && matches!(part.attr("ContentType"), Some(
-                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+    if &*rels.name != "rel:Relationships" || &*types.name != "ct:Types" {
+        return false;
+    }
+    // The reader requires Id and selects the first existing officeDocument
+    // relationship. Inference must not choose a different, later typed part.
+    // Only infer an alternate layout when the metadata identifies one main
+    // part unambiguously; explicit DOCX conversion is left unchanged.
+    let mut document_rels = rels.children_named("rel:Relationship").filter(|r| {
+        r.attr("Type") == Some("http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument")
+    });
+    let Some(rel) = document_rels.next() else {
+        return false;
+    };
+    let Some(id) = rel.attr("Id") else {
+        return false;
+    };
+    if document_rels.next().is_some()
+        || id.is_empty()
+        || id.chars().any(char::is_whitespace)
+        || !matches!(rel.attr("TargetMode"), None | Some("Internal"))
+        || rels
+            .children_named("rel:Relationship")
+            .filter(|r| r.attr("Id") == Some(id))
+            .count()
+            != 1
+    {
+        return false;
+    }
+    let Some(target) = rel.attr("Target").map(|t| t.trim_start_matches('/')) else {
+        return false;
+    };
+    if target.is_empty() || !z.contains(target) {
+        return false;
+    }
+    // Duplicate overrides would make the detector's type selection differ
+    // from the reader's last-definition-wins content type map.
+    let mut overrides = types.children_named("ct:Override").filter(|part| {
+        part.attr("PartName")
+            .is_some_and(|name| name.trim_start_matches('/') == target)
+    });
+    let Some(part) = overrides.next() else {
+        return false;
+    };
+    overrides.next().is_none()
+        && matches!(
+            part.attr("ContentType"),
+            Some(
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
                     | "application/vnd.ms-word.document.macroEnabled.main+xml"
-                ))
-        }))
+            )
+        )
 }
 
 fn identify_ole(data: &[u8]) -> Option<Sniff> {

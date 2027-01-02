@@ -128,3 +128,66 @@ fn inert_alt_punctuation_keeps_existing_raw_markdown() {
         }
     }
 }
+
+#[test]
+fn link_like_alt_text_does_not_consume_existing_markdown_escapes() {
+    for keep in [false, true] {
+        let control = picture_label("Output directory C:", keep);
+        for (label, expected_label) in [
+            ("<https://example.invalid>", r"\<https\://example.invalid>"),
+            (
+                "<HTTP://example.invalid/a?q=b&c=d>",
+                r"\<HTTP\://example.invalid/a?q=b&c=d>",
+            ),
+            (
+                "<https://example.invalid/_dir_*name*>",
+                r"\<https\://example.invalid/\_dir\_\*name\*>",
+            ),
+            (
+                "See *https://example.invalid* now.",
+                r"See \*https\://example.invalid\* now.",
+            ),
+            (
+                "label ~https://example.invalid~ text",
+                r"label \~https\://example.invalid\~ text",
+            ),
+            ("*www.example.invalid*", r"\*www\.example.invalid\*"),
+            ("<www.example.invalid>", r"\<www\.example.invalid>"),
+            (
+                "https://example.invalid/?x=&amp;",
+                r"https\://example.invalid/?x=\&amp;",
+            ),
+            (
+                "<http://www.example.invalid>",
+                r"\<http\://www\.example.invalid>",
+            ),
+            (
+                "Docs https://example.invalid/wiki",
+                "Docs https://example.invalid/wiki",
+            ),
+            (
+                "See www.example.invalid/v1?q=abc",
+                "See www.example.invalid/v1?q=abc",
+            ),
+            (
+                "https://example.invalid/one?q=two&x=three",
+                "https://example.invalid/one?q=two&x=three",
+            ),
+            ("a@example.invalid", "a@example.invalid"),
+            ("<person@example.invalid>", r"\<person@example.invalid>"),
+            (
+                "<mailto:person@example.invalid>",
+                r"\<mailto:person@example.invalid>",
+            ),
+            (
+                "word _person@example.invalid_ path",
+                r"word \_person@example.invalid\_ path",
+            ),
+            ("R&D plan", "R&D plan"),
+        ] {
+            let expected =
+                control.replace("![Output directory C:]", &format!("![{expected_label}]"));
+            assert_eq!(picture_label(label, keep), expected, "{label:?}");
+        }
+    }
+}

@@ -8,6 +8,7 @@ use crate::zip::Archive;
 use crate::{EmbeddedImage, Error, ImageRequest, Options, StreamInfo, pystr};
 use std::collections::HashMap;
 
+mod alt_links;
 mod chart;
 use chart::{ChartError, chart_markdown};
 
@@ -680,7 +681,7 @@ impl Ctx<'_, '_> {
             }
             previous = Some(c);
         }
-        let alt = pystr::strip(&squeezed);
+        let alt = alt_links::neutralize(pystr::strip(&squeezed));
         if self.opts.keep_data_uris {
             let part = self.blip_part(shape).or_else(|| self.svg_blip_part(shape));
             if let Some(bytes) = part.and_then(|p| self.images.get(p)) {

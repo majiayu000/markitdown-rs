@@ -334,15 +334,33 @@ pub fn ipynb_accepts(data: &[u8], info: &StreamInfo) -> bool {
         return true;
     }
     let mimetype = info.mimetype.as_deref().unwrap_or_default().to_lowercase();
-    // Standard Jupyter notebook media type, optionally with MIME parameters.
-    if mimetype.starts_with("application/json")
-        || mimetype
-            .split(';')
-            .next()
-            .is_some_and(|m| m.trim() == "application/x-ipynb+json")
-    {
+    if mimetype.starts_with("application/json") {
         return text::decode(data, info.charset.as_deref().unwrap_or("utf-8"))
             .is_some_and(|s| s.contains("nbformat") && s.contains("nbformat_minor"));
+    }
+    // The new canonical MIME route must not consume ordinary JSON that
+    // merely mentions a marker. Require the top-level cell structure our
+    // converter actually reads (older worksheet-based notebooks do not use
+    // it). Preserve the existing generic JSON and explicit extension routes.
+    if mimetype
+        .split(';')
+        .next()
+        .is_some_and(|m| m.trim() == "application/x-ipynb+json")
+    {
+        return text::decode(data, info.charset.as_deref().unwrap_or("utf-8"))
+            .and_then(|s| {
+                serde_json::from_str::<serde_json::Value>(s.trim_start_matches('\u{feff}')).ok()
+            })
+            .is_some_and(|value| {
+                value.get("nbformat").is_some_and(serde_json::Value::is_u64)
+                    && value
+                        .get("nbformat_minor")
+                        .is_some_and(serde_json::Value::is_u64)
+                    && value
+                        .get("cells")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|cells| cells.iter().all(serde_json::Value::is_object))
+            });
     }
     false
 }

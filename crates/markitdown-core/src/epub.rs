@@ -13,7 +13,36 @@ fn parse(bytes: &[u8]) -> Result<Element, Error> {
         normalize_after_unescape: false,
         raw_names: true,
     };
-    xml::parse(bytes, &opts)
+    // EPUB package and container XML may be UTF-16 with a byte order mark.
+    // The shared XML tree reader consumes UTF-8; decode here only so other
+    // converters and the chapter HTML path retain their existing behavior.
+    if bytes.starts_with(b"\xFF\xFE") || bytes.starts_with(b"\xFE\xFF") {
+        let decoded = crate::text::decode(bytes, "utf-16")
+            .ok_or_else(|| Error::Xml("invalid UTF-16 XML".into()))?;
+        let expected = if bytes.starts_with(b"\xFF\xFE") {
+            b"utf-16le".as_slice()
+        } else {
+            b"utf-16be".as_slice()
+        };
+        // Check the original encoding against the XML declaration before
+        // passing the decoded Unicode to the shared UTF-8 tree reader.
+        if let quick_xml::events::Event::Decl(decl) = quick_xml::Reader::from_str(&decoded)
+            .read_event()
+            .map_err(|e| Error::Xml(e.to_string()))?
+            && let Some(encoding) = decl.encoding()
+        {
+            let encoding = encoding.map_err(|e| Error::Xml(e.to_string()))?;
+            if !encoding.eq_ignore_ascii_case(b"utf-16") && !encoding.eq_ignore_ascii_case(expected)
+            {
+                return Err(Error::Xml(
+                    "encoding does not match UTF-16 EPUB metadata".into(),
+                ));
+            }
+        }
+        xml::parse(decoded.as_bytes(), &opts)
+    } else {
+        xml::parse(bytes, &opts)
+    }
 }
 
 /// minidom `getElementsByTagName`: descendants (and self) by qualified name.

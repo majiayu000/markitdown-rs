@@ -79,7 +79,14 @@ fn list_path(level: usize, ordered: bool) -> Vec<PathEl> {
 }
 
 pub fn eq_ci(a: Option<&str>, b: &str) -> bool {
-    a.is_some_and(|a| a.to_uppercase() == b.to_uppercase())
+    a.is_some_and(|a| {
+        if a.is_ascii() && b.is_ascii() {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            // Preserve the Unicode uppercase mapping for non-ASCII names.
+            a.to_uppercase() == b.to_uppercase()
+        }
+    })
 }
 
 const HEADINGS: [&[&str]; 6] = [&["h1"], &["h2"], &["h3"], &["h4"], &["h5"], &["h6"]];
@@ -98,15 +105,22 @@ pub fn classify_paragraph(
     style_name: Option<&str>,
     numbering: Option<&NumLevel>,
 ) -> Block {
-    for i in 1..=6 {
-        if style_id == Some(format!("Heading{i}").as_str()) {
-            return Block::Heading(i);
-        }
+    const IDS: [&str; 6] = [
+        "Heading1", "Heading2", "Heading3", "Heading4", "Heading5", "Heading6",
+    ];
+    const NAMES: [&str; 6] = [
+        "Heading 1",
+        "Heading 2",
+        "Heading 3",
+        "Heading 4",
+        "Heading 5",
+        "Heading 6",
+    ];
+    if let Some(i) = IDS.iter().position(|&id| style_id == Some(id)) {
+        return Block::Heading(i + 1);
     }
-    for i in 1..=6 {
-        if eq_ci(style_name, &format!("Heading {i}")) {
-            return Block::Heading(i);
-        }
+    if let Some(i) = NAMES.iter().position(|name| eq_ci(style_name, name)) {
+        return Block::Heading(i + 1);
     }
     if style_id == Some("Heading") || eq_ci(style_name, "Heading") {
         return Block::Heading(1);
